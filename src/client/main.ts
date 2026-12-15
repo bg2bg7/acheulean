@@ -44,46 +44,98 @@ async function boot(): Promise<void> {
   let pointerLocked = false;
   let radialOpen = false;
 
-  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${wsProto}//${location.host}/ws`);
-  ws.binaryType = "arraybuffer";
-
-  const sendMsg = (msg: ClientMessage): void => {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
+  const applyStateFrame = (frame: ServerStateFrame): void => {
+    latestState = frame;
+    const viewerRig = frame.rigs.find((r) => r.entityId === frame.viewerEntityId);
+    if (viewerRig) {
+      targetCamX = viewerRig.x;
+      targetCamY = viewerRig.y + frame.viewerEyeHeight;
+      targetCamZ = viewerRig.z;
+      if (!hasInitialPos) {
+        camera.x = targetCamX;
+        camera.y = targetCamY;
+        camera.z = targetCamZ;
+        hasInitialPos = true;
+      }
     }
   };
 
-  ws.addEventListener("open", () => {
-    statusEl.textContent = "Connected — click anywhere to enter the valley";
-  });
+  let sendMsg: (msg: ClientMessage) => void = () => {};
 
-  ws.addEventListener("message", (ev) => {
-    if (ev.data instanceof ArrayBuffer) {
-      const decoded = decodeChunkMeshFrame(ev.data);
-      if (decoded) {
-        renderer.upsertChunkMesh(decoded.chunkIdx, decoded.vertices, decoded.indices);
-      }
-      return;
-    }
-    if (typeof ev.data === "string") {
-      const frame = JSON.parse(ev.data) as ServerStateFrame;
-      if (frame.type !== "state") return;
-      latestState = frame;
-      const viewerRig = frame.rigs.find((r) => r.entityId === frame.viewerEntityId);
-      if (viewerRig) {
-        targetCamX = viewerRig.x;
-        targetCamY = viewerRig.y + frame.viewerEyeHeight;
-        targetCamZ = viewerRig.z;
-        if (!hasInitialPos) {
-          camera.x = targetCamX;
-          camera.y = targetCamY;
-          camera.z = targetCamZ;
-          hasInitialPos = true;
+  const startLocalWorker = (): void => {
+    statusEl.textContent = "Starting in-browser 20 Hz simulation worker...";
+    const params = new URLSearchParams(location.search);
+    const seed = Number(params.get("seed") ?? 1337);
+    const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    sendMsg = (msg) => worker.postMessage(msg);
+
+    worker.addEventListener("message", (ev) => {
+      const data = ev.data as
+        | { type: "status"; text: string }
+        | { type: "ready" }
+        | { type: "chunk"; buffer: ArrayBuffer }
+        | ServerStateFrame;
+      if (data.type === "status") {
+        statusEl.textContent = data.text;
+      } else if (data.type === "ready") {
+        statusEl.textContent = "Valley ready (in-browser WebGPU) — click anywhere to enter";
+      } else if (data.type === "chunk") {
+        const decoded = decodeChunkMeshFrame(data.buffer);
+        if (decoded) {
+          renderer.upsertChunkMesh(decoded.chunkIdx, decoded.vertices, decoded.indices);
         }
+      } else if (data.type === "state") {
+        applyStateFrame(data);
       }
-    }
-  });
+    });
+
+    worker.postMessage({ type: "init", seed, chunkRadius: 5 });
+  };
+
+  const params = new URLSearchParams(location.search);
+  const forceLocal = params.get("local") === "1";
+  const isLocalHost = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  const useWebSocket = !forceLocal && (params.get("ws") === "1" || isLocalHost);
+
+  if (useWebSocket) {
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${wsProto}//${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+    let opened = false;
+
+    sendMsg = (msg) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(msg));
+      }
+    };
+
+    ws.addEventListener("open", () => {
+      opened = true;
+      statusEl.textContent = "Connected to Bun server — click anywhere to enter the valley";
+    });
+
+    ws.addEventListener("error", () => {
+      if (!opened) {
+        startLocalWorker();
+      }
+    });
+
+    ws.addEventListener("message", (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const decoded = decodeChunkMeshFrame(ev.data);
+        if (decoded) {
+          renderer.upsertChunkMesh(decoded.chunkIdx, decoded.vertices, decoded.indices);
+        }
+        return;
+      }
+      if (typeof ev.data === "string") {
+        const frame = JSON.parse(ev.data) as ServerStateFrame;
+        if (frame.type === "state") applyStateFrame(frame);
+      }
+    });
+  } else {
+    startLocalWorker();
+  }
 
   /** Finds the closest entity under the player's first-person crosshair within maxRange. */
   function pickCrosshairEntity(maxRange = 6.5): number {

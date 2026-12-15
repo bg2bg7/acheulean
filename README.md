@@ -2,6 +2,8 @@
 
 # Acheulean
 
+**[Play in Browser (Pure WebGPU)](https://bg2bg7.github.io/acheulean/)** — runs the full 20 Hz simulation locally in a browser Web Worker (requires a WebGPU-capable browser).
+
 **Acheulean** is a bounded, ironman/permadeath early Stone Age **social predator survival** engine built in strict TypeScript on Bun.
 
 You are not a lone crafting god in an infinite procedurally streamed sandbox. You are one hominid in a small band living inside a fixed `512 × 512 × 128` valley — hunting megafauna together, hoarding or sharing meat around a fragile hearth, reading the posture and eyes of bandmates who have no spoken language, maintaining perishable windbreaks and lean-to shelters against winter storms, and surviving long enough to pass control to a child or grandchild when you die.
@@ -80,7 +82,7 @@ src/
 ├── server/                  # Bun HTTP + WebSocket host & binary chunk mesh protocol (`bun run play`)
 ├── client/                  # Pure WebGPU first-person renderer (WGSL), dual-hand viewmodel & diegetic HUD
 └── cli/                     # Headless valley runner (`sim`) & multi-seed winter soak analyzer (`soak`)
-tests/                       # 50 tests across 17 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics/defense/webgpu)
+tests/                       # 51 tests across 17 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics/defense/webgpu)
 ```
 
 ---
@@ -96,7 +98,10 @@ bun install
 # Launch the first-person pure WebGPU client & 20 Hz Bun valley server
 bun run play
 
-# Run all 50 headless invariant, simulation & WebGPU protocol tests
+# Build the 100% static GitHub Pages bundle (dist/index.html + client.js + worker.js)
+bun run build:pages
+
+# Run all 51 headless invariant, simulation & WebGPU protocol tests
 bun test
 
 # Strict TypeScript typecheck

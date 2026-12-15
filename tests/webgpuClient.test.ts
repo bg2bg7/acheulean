@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { buildPagesBundle } from "../src/cli/buildPages.ts";
 import { BlockId, createEmptyWorld, meshChunk, setBlockId } from "../src/index.ts";
 import {
   decodeChunkMeshFrame,
@@ -23,6 +26,22 @@ describe("Pure WebGPU Client Bundle & Bun WebSocket Protocol", () => {
     expect(Array.from(decoded!.indices)).toEqual(Array.from(mesh.indices));
   });
 
+  test("Static GitHub Pages bundle builds client.js, worker.js, and index.html with zero Bun/Node runtime imports", async () => {
+    const outDir = resolve(tmpdir(), `acheulean-pages-test-${Date.now()}`);
+    try {
+      const res = await buildPagesBundle(outDir);
+      expect(res.htmlBytes).toBeGreaterThan(500);
+      expect(res.clientBytes).toBeGreaterThan(2000);
+      expect(res.workerBytes).toBeGreaterThan(10000);
+
+      const workerJs = await Bun.file(resolve(outDir, "worker.js")).text();
+      expect(workerJs).not.toContain("node:path");
+      expect(workerJs).not.toContain("Bun.serve");
+    } finally {
+      rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
   test("WebGPU client bundles cleanly and Bun server serves HTML, JS, and streams binary chunks + state over WebSocket", async () => {
     const entry = resolve(import.meta.dir, "../src/client/main.ts");
     const built = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm" });
@@ -41,6 +60,10 @@ describe("Pure WebGPU Client Bundle & Bun WebSocket Protocol", () => {
       const jsRes = await fetch(`${baseUrl}/client.js`);
       expect(jsRes.status).toBe(200);
       expect((await jsRes.text()).length).toBeGreaterThan(2000);
+
+      const workerRes = await fetch(`${baseUrl}/worker.js`);
+      expect(workerRes.status).toBe(200);
+      expect((await workerRes.text()).length).toBeGreaterThan(10000);
 
       // Connect WebSocket and verify binary chunk frames + JSON state frame arrive
       const received = await new Promise<{ binaryChunks: number; stateTick: number }>((resolvePromise, reject) => {

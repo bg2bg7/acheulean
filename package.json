@@ -10,7 +10,8 @@
     "typecheck": "bun x tsc --noEmit",
     "sim": "bun run src/cli/run.ts",
     "soak": "bun run src/cli/soak.ts",
-    "play": "bun run src/server/index.ts"
+    "play": "bun run src/server/index.ts",
+    "build:pages": "bun run src/cli/buildPages.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",
