@@ -1,25 +1,32 @@
 import { TICK_DT, type WorldClockState } from "../clock.ts";
 import { decayFoodFreshness } from "../items/food.ts";
-import { dryInventoryNearFire, getEffectiveInsulation } from "../items/inventory.ts";
+import {
+  dryInventoryNearFire,
+  getEffectiveInsulation,
+  wetInventory,
+} from "../items/inventory.ts";
+import type { WorldBuffers } from "../world/buffers.ts";
+import { evaluateMicroclimate } from "../world/microclimate.ts";
 import { StorageKind, addBloodDecal, type WorldOverlays } from "../world/overlays.ts";
 import { getClottingMultiplier, getStaminaCapMultiplier, stepNutrition } from "./nutrition.ts";
 import { ActorState, Species, type EntityPool } from "./pool.ts";
 import { stepFoodPsychology } from "./psychology.ts";
 
 /**
- * Updates metabolic needs, hidden opaque nutrition digestion, psychological monotony/intoxication,
- * food freshness spoilage, thermal exposure, wetness drying near lit hearths, and bleeding.
+ * Updates metabolic needs, hidden opaque nutrition digestion, micro-climate (shade, heat stress,
+ * wind chill, rain/wading wetness, comfort/bedding), psychological monotony, food spoilage, and bleeding.
  */
 export function stepSurvival(
+  buffers: Readonly<WorldBuffers>,
   pool: EntityPool,
   clock: Readonly<WorldClockState>,
   overlays: WorldOverlays,
 ): number[] {
   const newlyDeadIds: number[] = [];
-  const doSpoilageTick = (clock.tick % 20) === 0;
+  const doOneHz = (clock.tick % 20) === 0;
 
   // Decay stored food freshness once per second (CachePit slows spoilage to 0.35x)
-  if (doSpoilageTick) {
+  if (doOneHz) {
     for (const node of overlays.storageNodes.values()) {
       const inCache = node.kind === StorageKind.CachePit;
       for (const item of node.items) {
@@ -39,7 +46,7 @@ export function stepSurvival(
     const az = pool.z[id]!;
 
     // Decay carried food freshness once per second
-    if (doSpoilageTick) {
+    if (doOneHz) {
       for (const item of actor.inventory.slots) {
         if (item) {
           decayFoodFreshness(item, 1.0, clock.ambientTempC, false);
@@ -60,11 +67,21 @@ export function stepSurvival(
 
     let clottingMult = 1.0;
 
-    // Thermal, hidden nutrition, & psychological variety loop for humans
+    // Thermal, micro-climate, hidden nutrition, & psychological loop for humans
     if (actor.species === Species.Human) {
+      const micro = evaluateMicroclimate(buffers, clock, ax, ay, az, nearLitHearth);
+
+      // Rain exposure & wading in water soak hides (reducing insulation!)
+      if (doOneHz) {
+        if (micro.inWater) {
+          wetInventory(actor.inventory, 18);
+        } else if (micro.rainExposed) {
+          wetInventory(actor.inventory, 6);
+        }
+      }
+
       const insulation = getEffectiveInsulation(actor.inventory);
-      const effectiveAmbient = nearLitHearth ? Math.max(clock.ambientTempC, 22) : clock.ambientTempC;
-      const coldDelta = Math.max(0, 18 - effectiveAmbient - insulation);
+      const coldDelta = Math.max(0, 18 - micro.effectiveTempC - insulation);
 
       // Step hidden multi-channel physiology & sync effective calorie reserve
       const nut = stepNutrition(actor.nutrition, coldDelta, TICK_DT);
@@ -73,18 +90,29 @@ export function stepSurvival(
       // Step decoupled psychological state
       stepFoodPsychology(actor.foodPsych, TICK_DT);
       if (actor.foodPsych.monotony >= 65) {
-        // Chronic dietary monotony erodes composure via stress
         actor.stress = Math.min(100, actor.stress + 0.12 * TICK_DT);
+      }
+
+      // Summer solar heat stress drains stamina & raises stress; comfort/bedding relieves stress
+      if (micro.heatStressed) {
+        pool.stamina[id] = Math.max(0, pool.stamina[id]! - 2.2 * TICK_DT);
+        actor.stress = Math.min(100, actor.stress + 0.25 * TICK_DT);
+      } else if (micro.comfortScore >= 70) {
+        actor.stress = Math.max(0, actor.stress - 0.35 * TICK_DT);
       }
 
       // Body temperature drift (lipid reserves slightly cushion cold)
       const lipidBuffer = Math.min(1.5, (actor.nutrition.lipidPool / 1000) * 1.5);
-      const targetTemp = nearLitHearth ? 37.0 : 37.0 - Math.max(0, coldDelta - lipidBuffer) * 0.24;
-      pool.bodyTempC[id] = pool.bodyTempC[id]! + (targetTemp - pool.bodyTempC[id]!) * 0.025;
+      const targetTemp = nearLitHearth
+        ? 37.0
+        : micro.heatStressed
+          ? 37.6
+          : 37.0 - Math.max(0, coldDelta - lipidBuffer) * 0.17;
+      pool.bodyTempC[id] = pool.bodyTempC[id]! + (targetTemp - pool.bodyTempC[id]!) * 0.018;
 
       clottingMult = getClottingMultiplier(actor.nutrition);
 
-      if (nearLitHearth && (clock.tick % 10) === 0) {
+      if (nearLitHearth && !micro.rainExposed && !micro.inWater && (clock.tick % 10) === 0) {
         dryInventoryNearFire(actor.inventory, 4);
       }
 
@@ -96,12 +124,25 @@ export function stepSurvival(
         pool.health[id] = Math.max(0, pool.health[id]! - 3.0 * TICK_DT);
       }
 
-      // Stamina recovery capped by hidden mineral/protein/rabbit-starvation state
+      // Natural health recovery when warm, fed, and not bleeding (boosted by comfort/bedding)
+      if (
+        pool.health[id]! > 0 &&
+        pool.health[id]! < pool.maxHealth[id]! &&
+        pool.bodyTempC[id]! >= 36.0 &&
+        pool.calories[id]! >= 700 &&
+        pool.bleedRate[id]! <= 0
+      ) {
+        const healRate = (micro.comfortScore >= 70 ? 1.4 : 0.7) * (actor.nutrition.proteinPool >= 300 ? 1.0 : 0.45);
+        pool.health[id] = Math.min(pool.maxHealth[id]!, pool.health[id]! + healRate * TICK_DT);
+      }
+
+      // Stamina recovery capped by hidden mineral/protein/rabbit-starvation state & boosted by comfort
       const staminaCap = 100 * getStaminaCapMultiplier(actor.nutrition);
+      const comfortRegen = micro.comfortScore >= 70 ? 8.5 : 6.0;
       const speedSq = pool.vx[id]! ** 2 + pool.vz[id]! ** 2;
-      if (speedSq < 4) {
-        pool.stamina[id] = Math.min(staminaCap, pool.stamina[id]! + 6 * TICK_DT);
-      } else {
+      if (speedSq < 4 && !micro.heatStressed) {
+        pool.stamina[id] = Math.min(staminaCap, pool.stamina[id]! + comfortRegen * TICK_DT);
+      } else if (speedSq >= 4) {
         pool.stamina[id] = Math.max(0, pool.stamina[id]! - 3 * TICK_DT);
       }
       if (pool.stamina[id]! > staminaCap) {
@@ -118,7 +159,6 @@ export function stepSurvival(
         const floorY = Math.max(0, Math.floor(ay) - 1);
         addBloodDecal(overlays, Math.floor(ax), floorY, Math.floor(az), Math.ceil(bleed * 15), clock.tick, id);
       }
-      // Natural slow clotting impaired by forage/ascorbate deficiency
       pool.bleedRate[id] = Math.max(0, bleed - 0.02 * clottingMult * TICK_DT);
     }
 

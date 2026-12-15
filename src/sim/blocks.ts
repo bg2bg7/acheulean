@@ -24,6 +24,11 @@ export const enum BlockId {
   EarthOven = 18,
   StoneAnvil = 19,
   WildHive = 20,
+  DryStoneWall = 21,
+  LeanToCanopy = 22,
+  ThornBarrier = 23,
+  LogCrossing = 24,
+  Bedding = 25,
 }
 
 export interface BlockDefinition {
@@ -70,6 +75,11 @@ const BLOCK_TABLE: readonly BlockDefinition[] = [
   { id: BlockId.EarthOven, name: "earth_oven", solid: true, opaque: true, fluid: false, lightEmission: 6, textureId: 18, movementCost: 1.0 },
   { id: BlockId.StoneAnvil, name: "stone_anvil", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 19, movementCost: 1.0 },
   { id: BlockId.WildHive, name: "wild_hive", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 20, movementCost: 1.0 },
+  { id: BlockId.DryStoneWall, name: "dry_stone_wall", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 21, movementCost: 1.0 },
+  { id: BlockId.LeanToCanopy, name: "lean_to_canopy", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 22, movementCost: 1.0 },
+  { id: BlockId.ThornBarrier, name: "thorn_barrier", solid: false, opaque: false, fluid: false, lightEmission: 0, textureId: 23, movementCost: 3.2 },
+  { id: BlockId.LogCrossing, name: "log_crossing", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 24, movementCost: 1.0 },
+  { id: BlockId.Bedding, name: "bedding", solid: false, opaque: false, fluid: false, lightEmission: 0, textureId: 25, movementCost: 1.0 },
 ];
 
 export function getBlockDef(id: number): BlockDefinition {
@@ -90,4 +100,15 @@ export function getBlockEmission(id: number): number {
 
 export function isBlockFluid(id: number): boolean {
   return (BLOCK_TABLE[id] ?? DEFAULT_DEF).fluid;
+}
+
+/** True only for soft-earth / loose surface materials excavatable with Acheulean tools (never solid Stone bedrock). */
+export function isSoftEarthDiggable(id: number): boolean {
+  return (
+    id === BlockId.Dirt ||
+    id === BlockId.Grass ||
+    id === BlockId.Sand ||
+    id === BlockId.Clay ||
+    id === BlockId.Snow
+  );
 }

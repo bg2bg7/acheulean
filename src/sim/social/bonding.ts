@@ -146,3 +146,39 @@ export function findBondedBuddy(
   }
   return bestId;
 }
+
+/**
+ * Witnessed camp structure construction or repair earns communal gratitude & labor standing.
+ */
+export function applyStructureMaintenanceGratitude(
+  pool: Readonly<EntityPool>,
+  graph: SocialGraph,
+  builderId: number,
+  sx: number,
+  sz: number,
+): number {
+  const builder = pool.records.get(builderId);
+  if (!builder || !builder.alive || builder.humanIndex < 0) return 0;
+
+  builder.laborContribution += 4;
+  let witnesses = 0;
+
+  for (const peer of pool.records.values()) {
+    if (
+      !peer.alive ||
+      peer.id === builderId ||
+      peer.species !== Species.Human ||
+      peer.faction !== Faction.Band ||
+      peer.humanIndex < 0
+    ) {
+      continue;
+    }
+    const distSq = (pool.x[peer.id]! - sx) ** 2 + (pool.z[peer.id]! - sz) ** 2;
+    if (distSq <= 400) {
+      adjustAffinity(graph, peer.humanIndex, builder.humanIndex, 4);
+      adjustDebt(graph, peer.humanIndex, builder.humanIndex, 3);
+      witnesses++;
+    }
+  }
+  return witnesses;
+}

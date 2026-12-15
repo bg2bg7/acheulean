@@ -141,8 +141,8 @@ export function stepNutrition(
     state.mineralMicro = Math.min(1000, state.mineralMicro + dMi * absorptionEfficiency);
   }
 
-  // Metabolic burn (shortEnergy first, then fatReserves) — cold exposure burns calories rapidly
-  const energyBurn = (3.2 + coldDelta * 2.4) * dt;
+  // Metabolic burn (shortEnergy first, then fatReserves) — cold + wind chill burn calories rapidly
+  const energyBurn = (2.4 + coldDelta * 1.4) * dt;
   if (state.shortEnergy >= energyBurn) {
     state.shortEnergy -= energyBurn;
   } else {

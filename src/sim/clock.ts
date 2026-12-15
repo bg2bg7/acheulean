@@ -12,11 +12,20 @@ export const enum Season {
   Winter = 3,
 }
 
+export const enum WeatherKind {
+  Clear = 0,
+  Overcast = 1,
+  Rain = 2,
+  Snow = 3,
+  Storm = 4,
+}
+
 export interface WorldClockState {
   tick: number;
   day: number;
   dayTick: number;
   season: Season;
+  weather: WeatherKind;
   readonly ticksPerDay: number;
   readonly daysPerSeason: number;
   /** Ambient temperature in Celsius. */
@@ -43,6 +52,7 @@ export function createWorldClock(
     day: 0,
     dayTick: 0,
     season: Season.Spring,
+    weather: WeatherKind.Clear,
     ticksPerDay: Math.max(100, ticksPerDay),
     daysPerSeason: Math.max(1, daysPerSeason),
     ambientTempC: SEASON_BASE_TEMP_C[Season.Spring],
@@ -66,10 +76,36 @@ export function advanceClock(clock: WorldClockState, prng: SeededPRNG): void {
     clock.windAngle += prng.nextRange(-0.04, 0.04);
     clock.windX = Math.cos(clock.windAngle);
     clock.windZ = Math.sin(clock.windAngle);
-    clock.windSpeed = Math.max(0.2, Math.min(2.0, clock.windSpeed + prng.nextRange(-0.05, 0.05)));
+    const stormWindBoost = clock.weather === WeatherKind.Storm ? 0.35 : 0;
+    clock.windSpeed = Math.max(0.2, Math.min(2.0, clock.windSpeed + prng.nextRange(-0.05, 0.05) + stormWindBoost * 0.05));
+  }
+
+  // Deterministic seasonal weather transition check every 200 ticks (10 seconds)
+  if ((clock.tick % 200) === 0) {
+    const r = prng.nextFloat();
+    if (clock.season === Season.Summer) {
+      clock.weather = r < 0.65 ? WeatherKind.Clear : r < 0.85 ? WeatherKind.Overcast : r < 0.96 ? WeatherKind.Rain : WeatherKind.Storm;
+    } else if (clock.season === Season.Winter) {
+      clock.weather = r < 0.35 ? WeatherKind.Clear : r < 0.55 ? WeatherKind.Overcast : r < 0.85 ? WeatherKind.Snow : WeatherKind.Storm;
+    } else {
+      // Spring / Autumn: frequent rain & occasional storms
+      clock.weather = r < 0.4 ? WeatherKind.Clear : r < 0.65 ? WeatherKind.Overcast : r < 0.9 ? WeatherKind.Rain : WeatherKind.Storm;
+    }
   }
 
   updateAmbientTemp(clock);
+}
+
+/** Explicitly sets weather state (useful for deterministic tests). */
+export function setWeather(clock: WorldClockState, weather: WeatherKind): void {
+  clock.weather = weather;
+  if (weather === WeatherKind.Storm && clock.windSpeed < 1.5) {
+    clock.windSpeed = 1.6;
+  }
+}
+
+export function isWetWeather(weather: WeatherKind): boolean {
+  return weather === WeatherKind.Rain || weather === WeatherKind.Storm;
 }
 
 /** Explicitly sets the normalized 2D wind vector (useful for deterministic tests). */
@@ -98,5 +134,9 @@ function updateAmbientTemp(clock: WorldClockState): void {
   // Diurnal swing: warmest at 30% of day, coldest at 80% of day
   const phase = (clock.dayTick / clock.ticksPerDay) * Math.PI * 2;
   const diurnal = Math.sin(phase - 0.3) * 7;
-  clock.ambientTempC = base + diurnal;
+  const weatherMod =
+    clock.weather === WeatherKind.Storm ? -3 :
+    clock.weather === WeatherKind.Rain || clock.weather === WeatherKind.Snow ? -2 :
+    clock.weather === WeatherKind.Overcast ? -1 : 0;
+  clock.ambientTempC = base + diurnal + weatherMod;
 }

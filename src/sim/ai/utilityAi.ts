@@ -29,6 +29,7 @@ import type { SeededPRNG } from "../prng.ts";
 import {
   applyHearthTendingGratitude,
   applyHuntBonding,
+  applyStructureMaintenanceGratitude,
   findBondedBuddy,
   giftItemWithBonding,
 } from "../social/bonding.ts";
@@ -45,7 +46,13 @@ import {
 } from "../social/memory.ts";
 import type { WorldBuffers } from "../world/buffers.ts";
 import type { ChunkTracker } from "../world/chunks.ts";
-import type { HearthNode, StorageNode, WorldOverlays } from "../world/overlays.ts";
+import { buildStructure, repairStructure } from "../world/construction.ts";
+import {
+  StructureKind,
+  type HearthNode,
+  type StorageNode,
+  type WorldOverlays,
+} from "../world/overlays.ts";
 import {
   forageSeasonalFood,
   harvestWoodFuel,
@@ -61,6 +68,9 @@ export interface BandSurvivalMetrics {
   hearthRelights: number;
   foodsPrepared: number;
   garmentsCrafted: number;
+  structuresBuilt: number;
+  structuresRepaired: number;
+  structuresCollapsed: number;
   hearthLitTicks: number;
   totalTicks: number;
 }
@@ -75,6 +85,9 @@ export function createBandSurvivalMetrics(): BandSurvivalMetrics {
     hearthRelights: 0,
     foodsPrepared: 0,
     garmentsCrafted: 0,
+    structuresBuilt: 0,
+    structuresRepaired: 0,
+    structuresCollapsed: 0,
     hearthLitTicks: 0,
     totalTicks: 0,
   };
@@ -217,6 +230,19 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
 
   const night = isNight(clock);
   const lean = isLeanSeason(clock);
+
+  // Abort active AI hunts if camp has a hearth and night falls or hunters get hypothermic
+  if (primaryHearth) {
+    for (let s = ctx.huntSquads.length - 1; s >= 0; s--) {
+      const squad = ctx.huntSquads[s]!;
+      const hasPlayer = squad.members.some((m) => pool.records.get(m.entityId)?.controller === ControllerKind.Player);
+      if (hasPlayer) continue;
+      const anyFreezing = squad.members.some((m) => (pool.bodyTempC[m.entityId] ?? 37) < 35.2);
+      if (night || anyFreezing) {
+        ctx.huntSquads.splice(s, 1);
+      }
+    }
+  }
 
   // 1. Butcher any unbutchered dead herbivores and reward squadmates
   for (const carcass of pool.records.values()) {
@@ -409,6 +435,54 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
         emitProtoUtterance(comms, ctx.buffers, pool, social, memories, id, [CommToken.Groom, CommToken.Self], clock.tick, partner.id);
       }
     }
+
+    // F. Communal camp construction & maintenance (windbreak, lean-to canopy, bedding)
+    if (!night && primaryHearth && actor.personality.generosity >= 45 && prng.chance(0.12)) {
+      // Repair any degrading camp structure first (integrity < 120)
+      let repaired = false;
+      for (const rec of overlays.structures.values()) {
+        if (rec.integrity < 120) {
+          if (repairStructure(overlays, rec.x, rec.y, rec.z, clock.tick)) {
+            applyStructureMaintenanceGratitude(pool, social, id, rec.x, rec.z);
+            metrics.structuresRepaired++;
+            repaired = true;
+            break;
+          }
+        }
+      }
+
+      // Otherwise build basic camp shelter around hearth if missing (windbreak + hearth roof + bedding)
+      if (!repaired && overlays.structures.size < 4) {
+        const hx = primaryHearth.x;
+        const hy = primaryHearth.y;
+        const hz = primaryHearth.z;
+        const plans: Array<[StructureKind, number, number, number]> = [
+          [StructureKind.DryStoneWall, hx - 1, hy, hz],
+          [StructureKind.DryStoneWall, hx - 1, hy + 1, hz],
+          [StructureKind.LeanToCanopy, hx, hy + 2, hz],
+          [StructureKind.Bedding, hx + 1, hy, hz],
+        ];
+        for (const [kind, sx, sy, sz] of plans) {
+          const built = buildStructure(
+            ctx.buffers,
+            ctx.chunks,
+            overlays,
+            kind,
+            sx,
+            sy,
+            sz,
+            id,
+            BAND_COMMONS_OWNER,
+            clock.tick,
+          );
+          if (built.ok) {
+            applyStructureMaintenanceGratitude(pool, social, id, sx, sz);
+            metrics.structuresBuilt++;
+            break;
+          }
+        }
+      }
+    }
   }
 
   // 3. Autonomous HuntSquad recruitment when band food is scarce or in Autumn/Winter
@@ -416,12 +490,16 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
     ? commonsCache.items.filter((it) => isEdibleFood(it.typeId) || it.typeId === ItemTypeId.WrappedMarrowBone).length
     : 0;
 
-  if (ctx.huntSquads.length === 0 && !night && (edibleInCache < bandHumans.length * 2 || lean)) {
+  if (ctx.huntSquads.length === 0 && !night && clock.ambientTempC > -8 && (edibleInCache < bandHumans.length * 2 || lean)) {
     let prey: ActorRecord | null = null;
+    let bestPreyDist = 65;
     for (const a of pool.records.values()) {
       if (a.alive && isHerbivore(a.species)) {
-        prey = a;
-        break;
+        const d = Math.hypot(pool.x[a.id]! - ctx.campCenter.x, pool.z[a.id]! - ctx.campCenter.z);
+        if (d < bestPreyDist) {
+          bestPreyDist = d;
+          prey = a;
+        }
       }
     }
     if (prey) {

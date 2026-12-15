@@ -97,3 +97,13 @@ export function dryInventoryNearFire(inv: PhysicalInventory, amount: number): vo
     }
   }
 }
+
+/** Wets equipped items during rain exposure or wading in water (reduces hide insulation). */
+export function wetInventory(inv: PhysicalInventory, amount: number): void {
+  for (const slot of [EquipSlot.Head, EquipSlot.Torso, EquipSlot.Legs, EquipSlot.Feet]) {
+    const item = inv.slots[slot];
+    if (item && item.wetness < 255) {
+      item.wetness = Math.min(255, item.wetness + amount);
+    }
+  }
+}

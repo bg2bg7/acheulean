@@ -58,6 +58,7 @@ import {
   stepExternalAggressors,
   type AggressorState,
 } from "./social/aggressors.ts";
+import { applyStructureMaintenanceGratitude } from "./social/bonding.ts";
 import {
   createCommunicationBus,
   emitProtoUtterance,
@@ -85,7 +86,14 @@ import {
 } from "./social/memory.ts";
 import type { WorldBuffers } from "./world/buffers.ts";
 import type { ChunkTracker } from "./world/chunks.ts";
+import {
+  buildStructure,
+  digSoftEarth,
+  repairStructure,
+  stepStructureDecay,
+} from "./world/construction.ts";
 import { setVoxelAndRelight } from "./world/lighting.ts";
+import { getHearthBurnRate } from "./world/microclimate.ts";
 import { decayBloodDecals, type WorldOverlays } from "./world/overlays.ts";
 import {
   createValleyResourceEcology,
@@ -293,9 +301,13 @@ export class Simulation {
     stepWorldCraftProcesses(this.overlays, this.items, this.clock.tick);
     pruneExpiredUtterances(this.comms, this.clock.tick);
 
-    // 1 Hz seasonal resource ecology & autonomous band survival decisions
+    // 1 Hz seasonal resource ecology, structural decay, & autonomous band survival decisions
     if ((this.clock.tick % 20) === 0) {
       stepResourceEcology(this.resources, this.clock.season);
+      const collapsed = stepStructureDecay(this.buffers, this.chunks, this.overlays, this.clock.weather, 1.0);
+      if (collapsed > 0) {
+        this.metrics.structuresCollapsed += collapsed;
+      }
       if (this.enableAutonomousSurvival) {
         stepAutonomousBandDecisions({
           buffers: this.buffers,
@@ -347,8 +359,8 @@ export class Simulation {
       writePhysicsBody(this.pool, actor.id, this.scratchBody);
     }
 
-    // Survival, bleeding & deaths
-    const newlyDead = stepSurvival(this.pool, this.clock, this.overlays);
+    // Survival, micro-climate, bleeding & deaths
+    const newlyDead = stepSurvival(this.buffers, this.pool, this.clock, this.overlays);
     for (const deadId of newlyDead) {
       this.killActor(deadId);
     }
@@ -542,6 +554,36 @@ export class Simulation {
           this.consumeHeldFood(pid, act.slot);
           break;
         }
+        case "dig": {
+          digSoftEarth(this.buffers, this.chunks, this.overlays, act.x, act.y, act.z);
+          break;
+        }
+        case "build": {
+          const built = buildStructure(
+            this.buffers,
+            this.chunks,
+            this.overlays,
+            act.kind,
+            act.x,
+            act.y,
+            act.z,
+            pid,
+            0,
+            this.clock.tick,
+          );
+          if (built.ok) {
+            applyStructureMaintenanceGratitude(this.pool, this.social, pid, act.x, act.z);
+            this.metrics.structuresBuilt++;
+          }
+          break;
+        }
+        case "repair": {
+          if (repairStructure(this.overlays, act.x, act.y, act.z, this.clock.tick)) {
+            applyStructureMaintenanceGratitude(this.pool, this.social, pid, act.x, act.z);
+            this.metrics.structuresRepaired++;
+          }
+          break;
+        }
         case "take_from_storage": {
           const node = this.overlays.storageNodes.get(act.storageVoxelIndex);
           if (node) {
@@ -588,9 +630,9 @@ export class Simulation {
   }
 
   private stepHearths(): void {
-    const burnRate = this.clock.ambientTempC < 0 ? 3 : 1.5;
     for (const hearth of this.overlays.hearths.values()) {
       if (!hearth.lit) continue;
+      const burnRate = getHearthBurnRate(this.buffers, this.clock, hearth);
       hearth.fuelTicks -= burnRate;
       if (hearth.fuelTicks <= 0) {
         hearth.fuelTicks = 0;

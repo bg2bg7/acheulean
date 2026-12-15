@@ -62,11 +62,31 @@ export interface WorldCraftProcess {
   completedItem: ItemInstance | null;
 }
 
+export const enum StructureKind {
+  DryStoneWall = 0,
+  LeanToCanopy = 1,
+  ThornBarrier = 2,
+  LogCrossing = 3,
+  Bedding = 4,
+}
+
+export interface StructureRecord {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly kind: StructureKind;
+  integrity: number; // 0..255 (collapses to AIR at 0)
+  ownerId: number;   // EntityId or 0 (BAND_COMMONS)
+  readonly creatorId: number;
+  lastMaintainedTick: number;
+}
+
 export interface WorldOverlays {
   bloodDecals: Map<number, BloodDecal>;
   storageNodes: Map<number, StorageNode>;
   hearths: Map<number, HearthNode>;
   craftProcesses: Map<number, WorldCraftProcess>;
+  structures: Map<number, StructureRecord>;
 }
 
 export function createWorldOverlays(): WorldOverlays {
@@ -75,6 +95,7 @@ export function createWorldOverlays(): WorldOverlays {
     storageNodes: new Map(),
     hearths: new Map(),
     craftProcesses: new Map(),
+    structures: new Map(),
   };
 }
 

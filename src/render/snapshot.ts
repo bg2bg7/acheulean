@@ -1,9 +1,11 @@
+import type { WeatherKind } from "../sim/clock.ts";
 import { evaluateSomaticReport, type DiegeticSomaticReport } from "../sim/entities/nutrition.ts";
 import { getHedonicState, type HedonicState } from "../sim/entities/psychology.ts";
 import type { Simulation } from "../sim/simulation.ts";
 import type { ProtoUtterance } from "../sim/social/communication.ts";
 import { readNearbyEmotions, type EmotionReading } from "../sim/social/emotions.ts";
 import { drainDirtyChunks } from "../sim/world/chunks.ts";
+import { evaluateMicroclimate, type MicroclimateSample } from "../sim/world/microclimate.ts";
 import type { BloodDecal } from "../sim/world/overlays.ts";
 import type { ChunkMeshData } from "./mesher.ts";
 import { buildRigInstance, type RigInstance } from "./rig.ts";
@@ -12,6 +14,7 @@ import { buildChunkMeshBatch } from "./worker.ts";
 export interface RenderSnapshot {
   readonly tick: number;
   readonly dayTick: number;
+  readonly weather: WeatherKind;
   readonly ambientTempC: number;
   readonly windX: number;
   readonly windZ: number;
@@ -28,6 +31,8 @@ export interface RenderSnapshot {
   readonly viewerSomatic: DiegeticSomaticReport | null;
   /** Strictly diegetic hedonic/monotony mood state (decoupled from nutrition) */
   readonly viewerHedonic: HedonicState | null;
+  /** Local micro-climate cues (shade, wind shelter, rain exposure, heat stress, comfort) */
+  readonly viewerMicroclimate: MicroclimateSample | null;
 }
 
 /**
@@ -68,9 +73,25 @@ export function extractRenderSnapshot(sim: Simulation, viewerPlayerId = "local")
     ? getHedonicState(viewer.foodPsych)
     : null;
 
+  let viewerMicroclimate: MicroclimateSample | null = null;
+  if (viewer && viewer.alive) {
+    const vx = sim.pool.x[viewer.id]!;
+    const vy = sim.pool.y[viewer.id]!;
+    const vz = sim.pool.z[viewer.id]!;
+    let nearLit = false;
+    for (const h of sim.overlays.hearths.values()) {
+      if (h.lit && (vx - h.x) ** 2 + (vy - h.y) ** 2 + (vz - h.z) ** 2 <= 36) {
+        nearLit = true;
+        break;
+      }
+    }
+    viewerMicroclimate = evaluateMicroclimate(sim.buffers, sim.clock, vx, vy, vz, nearLit);
+  }
+
   return {
     tick: sim.clock.tick,
     dayTick: sim.clock.dayTick,
+    weather: sim.clock.weather,
     ambientTempC: sim.clock.ambientTempC,
     windX: sim.clock.windX,
     windZ: sim.clock.windZ,
@@ -83,5 +104,6 @@ export function extractRenderSnapshot(sim: Simulation, viewerPlayerId = "local")
     perceivedEmotions,
     viewerSomatic,
     viewerHedonic,
+    viewerMicroclimate,
   };
 }

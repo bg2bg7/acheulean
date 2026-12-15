@@ -7,6 +7,8 @@ export * from "./sim/world/buffers.ts";
 export * from "./sim/world/chunks.ts";
 export * from "./sim/world/lighting.ts";
 export * from "./sim/world/overlays.ts";
+export * from "./sim/world/microclimate.ts";
+export * from "./sim/world/construction.ts";
 export * from "./sim/world/resources.ts";
 export * from "./sim/world/worldgen.ts";
 export * from "./sim/physics/aabb.ts";
