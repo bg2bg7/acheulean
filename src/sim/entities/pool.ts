@@ -272,6 +272,18 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
   return record;
 }
 
+export function readPhysicsBodyInto(pool: Readonly<EntityPool>, id: number, out: PhysicsBody): void {
+  out.x = pool.x[id]!;
+  out.y = pool.y[id]!;
+  out.z = pool.z[id]!;
+  out.vx = pool.vx[id]!;
+  out.vy = pool.vy[id]!;
+  out.vz = pool.vz[id]!;
+  out.halfWidth = pool.halfWidth[id]!;
+  out.height = pool.height[id]!;
+  out.grounded = pool.grounded[id] === 1;
+}
+
 export function readPhysicsBody(pool: EntityPool, id: number): PhysicsBody {
   return {
     x: pool.x[id]!,

@@ -17,7 +17,7 @@ import {
   Faction,
   Species,
   createEntityPool,
-  readPhysicsBody,
+  readPhysicsBodyInto,
   spawnActor,
   writePhysicsBody,
   type EntityPool,
@@ -41,7 +41,7 @@ import {
 import { isEdibleFood } from "./items/food.ts";
 import { equipItem, getSprintSpeedMultiplier, unequipItem } from "./items/inventory.ts";
 import { EquipSlot, ItemIdAllocator, ItemTypeId } from "./items/types.ts";
-import { stepSweptAABB } from "./physics/aabb.ts";
+import { stepSweptAABB, type PhysicsBody } from "./physics/aabb.ts";
 import { SeededPRNG } from "./prng.ts";
 import {
   createAggressorState,
@@ -121,6 +121,9 @@ export class Simulation {
   readonly southCorridor: { x: number; y: number; z: number };
 
   private actionQueue: ActionEnvelope[] = [];
+  private readonly scratchBody: PhysicsBody = {
+    x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, halfWidth: 0.3, height: 1.8, grounded: false,
+  };
 
   constructor(options: SimulationOptions = {}) {
     const seed = options.seed ?? 1337;
@@ -269,12 +272,12 @@ export class Simulation {
       this.items,
     );
 
-    // Swept AABB physics (Y -> X -> Z) for all living entities
+    // Swept AABB physics (Y -> X -> Z) for all living entities (zero per-entity object alloc)
     for (const actor of this.pool.records.values()) {
       if (!actor.alive) continue;
-      const body = readPhysicsBody(this.pool, actor.id);
-      stepSweptAABB(this.buffers, body);
-      writePhysicsBody(this.pool, actor.id, body);
+      readPhysicsBodyInto(this.pool, actor.id, this.scratchBody);
+      stepSweptAABB(this.buffers, this.scratchBody);
+      writePhysicsBody(this.pool, actor.id, this.scratchBody);
     }
 
     // Survival, bleeding & deaths
@@ -525,16 +528,17 @@ export class Simulation {
   }
 
   private checkStolenItemsInLOS(): void {
-    for (const observer of this.pool.records.values()) {
-      if (!observer.alive || observer.species !== Species.Human) continue;
-      for (const suspect of this.pool.records.values()) {
-        if (!suspect.alive || suspect.species !== Species.Human || suspect.id === observer.id) continue;
+    // O(H) pre-filter: only check owners whose items are actually being carried by someone else
+    for (const suspect of this.pool.records.values()) {
+      if (!suspect.alive || suspect.species !== Species.Human) continue;
+      for (const item of suspect.inventory.slots) {
+        if (!item || item.ownerId === 0 || item.ownerId === suspect.id) continue;
         checkVisualStolenItemDetection(
           this.buffers,
           this.pool,
           this.social,
           this.memories,
-          observer.id,
+          item.ownerId,
           suspect.id,
           this.clock.tick,
         );

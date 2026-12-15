@@ -173,6 +173,20 @@ export function isRabbitStarving(state: Readonly<NutritionState>): boolean {
   return state.leanProteinRatio > 0.5 && state.lipidPool < 220 && state.fatReserves < 900;
 }
 
+/** Zero-allocation stamina cap multiplier for 20 Hz survival ticks. */
+export function getStaminaCapMultiplier(state: Readonly<NutritionState>): number {
+  let mult = 1.0;
+  if (state.mineralMicro < 200) mult *= 0.78;
+  if (state.shortEnergy < 250 || state.proteinPool < 180) mult *= 0.8;
+  if (isRabbitStarving(state)) mult *= 0.7;
+  return mult;
+}
+
+/** Zero-allocation clotting multiplier for 20 Hz survival ticks. */
+export function getClottingMultiplier(state: Readonly<NutritionState>): number {
+  return state.forageMicro < 200 ? 0.45 : 1.0;
+}
+
 /**
  * Projects hidden physiological state into strictly diegetic somatic symptoms and vague cravings.
  */

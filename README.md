@@ -1,3 +1,5 @@
+![A small fire flickering in a dark cave surrounded by Acheulean stone tools and spears](assets/cave_hearth.jpg)
+
 # Acheulean
 
 **Acheulean** is a bounded, ironman/permadeath early Stone Age **social predator survival** engine built in strict TypeScript on Bun.
@@ -30,7 +32,12 @@ No abstract inventory grids. No abstract crafting menus.
 - **Beyond Stone:** Stone bifaces and flakes are simply what survived for archaeologists. Acheulean technology is overwhelmingly organic and perishable — **wood, bark, bone, antler, sinew, raw/cured hide, plant fiber cordage, pine resin/pitch, and fire-hardening**.
 - **In-Hand & In-World Crafting:** Craft directly by combining `MainHand` + `OffHand` (knapping a `FlintCore` with a `Hammerstone` or `AntlerBillet` to shed `FlintFlake`s and shape an `AcheuleanBiface`; twisting `PlantFiber` into `Cordage`; hafting with `Sinew` and heated `Pitch`) or through multi-tick world-voxel processes (fire-hardening a `WoodShaft` in a lit `HearthLit`, soaking `RawHide` in `Water`, scraping and curing hides on a `DryingRack`).
 
-### 5. Bounded Valley, Hard Architectural Split
+### 5. Food Variety, Opaque Nutrition & Psychological Reward
+- **Acheulean Diet & Physical Prep:** Tubers (ember-roasted or earth-oven pit-roasted), lean meat & marrow bones (Qesem Cave skin-wrapped caching & anvil/hammerstone cracking), wild nuts, smoked fish, shellfish, roasted tortoises, insects, wild honeycomb (smoked from hives with a torch), and seasonal fermented fruit.
+- **Opaque Physiology:** Hidden internal energy, fat, protein, lipid, micronutrient, and gut/toxin pools (including **rabbit starvation**) are never shown as raw HUD bars — surfaced only through diegetic somatic symptoms and bodily cravings.
+- **Decoupled Psychological Variety:** A rolling 12-meal sensory-input history tracks novelty vs. monotony independently of nutrition. Monotony spikes stress (eroding composure and driving AI hominids to forage further afield), changing preparation methods restores novelty, supernormal treats (wild honey, fermented fruit) deliver immediate hedonic relief even when nutritionally poor, and eating around a lit hearth with trusted bandmates amplifies morale and warmth.
+
+### 6. Bounded Valley, Hard Architectural Split
 - **Fixed World:** `512 × 512 × 128` (`33,554,432` voxels) in two flat contiguous `TypedArray`s (`67.1 MB` voxels, `33.5 MB` lighting). No chunk streaming, no entity hibernation, no origin shifting.
 - **Headless Simulation (`src/sim/`):** Fixed 20 Hz tick, seeded `Xoshiro128**` PRNG, swept AABB physics (`Y -> X -> Z`), 3D DDA raycasting, bounded 3D voxel A*, BFS skylight/blocklight, fauna ecology, `HuntSquad` tactical flanking, and social/gossip/raid AI. **Zero graphics imports.**
 - **Dumb Renderer Contract (`src/render/`):** Subscribes to dirty `16 × 16 × 16` chunk queues, builds face-culled meshes with 2-bit baked vertex AO (`2 × u32` per vertex), and consumes read-only `RenderSnapshot`s containing 8-part modular voxel rig instances and 16-bit diegetic condition tints.
@@ -40,24 +47,25 @@ No abstract inventory grids. No abstract crafting menus.
 ## Project Layout
 
 ```text
+assets/                      # README & diegetic visual assets
 src/
 ├── index.ts                 # Public engine exports
 ├── sim/                     # Headless deterministic simulation (zero graphics imports)
-│   ├── blocks.ts            # BlockId registry (lithic/terrain/hearth/cache/rack)
+│   ├── blocks.ts            # BlockId registry (terrain, hearth, earth oven, stone anvil, hive)
 │   ├── clock.ts             # 20 Hz clock, day/night, 4 seasons, ambient temp, 2D wind
 │   ├── commands.ts          # Typed Action union & multiplayer-ready command routing
 │   ├── prng.ts              # Seeded Xoshiro128** PRNG
 │   ├── simulation.ts        # Top-level 20 Hz orchestrator
 │   ├── world/               # WorldBuffers, ChunkTracker, BFS lighting, overlays, worldgen
 │   ├── physics/             # Swept AABB (Y->X->Z), 3D DDA raycast, bounded 3D A*
-│   ├── items/               # 7-slot physical inventory, organic + lithic items, physical crafting
-│   ├── entities/            # SoA entity pools, survival/metabolism, combat, permadeath lineage
+│   ├── items/               # 7-slot physical inventory, organic + lithic items, food profiles, physical crafting
+│   ├── entities/            # SoA entity pools, opaque nutrition, psychological variety, survival, combat, lineage
 │   ├── fauna/               # Wind/vision sensory cones, predators, HuntSquad blackboard
 │   ├── social/              # SocialGraph, proto-utterance tokens, emotion/composure, memory, gossip, raids
 │   └── ai/                  # Hominid utility AI
 ├── render/                  # Read-only mesher, worker batching, 8-part rigs, RenderSnapshot
 └── cli/                     # Headless CLI valley runner
-tests/                       # All 17 architectural invariants + social/crafting/determinism suites
+tests/                       # All 17 architectural invariants + social/crafting/nutrition/determinism suites
 ```
 
 ---
@@ -88,4 +96,4 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the memory layout, chunk dirtying rul
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0-only) — see [LICENSE](LICENSE).

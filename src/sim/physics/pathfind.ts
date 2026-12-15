@@ -14,18 +14,70 @@ const HORIZONTAL_DIRS: readonly (readonly [number, number])[] = [
   [0, -1],
 ];
 
+const Y_STRIDE = 1 << 18;
+
+// Generation-stamped open-addressed hash table (4,096 slots, zero Map/Set allocations per search)
+const TABLE_SIZE = 4096;
+const TABLE_MASK = TABLE_SIZE - 1;
+const tblKey = new Int32Array(TABLE_SIZE);
+const tblStamp = new Uint32Array(TABLE_SIZE);
+const tblG = new Float32Array(TABLE_SIZE);
+const tblParent = new Int32Array(TABLE_SIZE);
+const tblClosed = new Uint8Array(TABLE_SIZE);
+let currentStamp = 1;
+
+// Reusable binary min-heap typed arrays
+const heapKeys = new Int32Array(TABLE_SIZE);
+const heapF = new Float32Array(TABLE_SIZE);
+
+function hashVoxelKey(key: number): number {
+  let h = Math.imul(key ^ (key >>> 16), 0x45d9f3b);
+  h = h ^ (h >>> 16);
+  return h & TABLE_MASK;
+}
+
+function findOrInsertSlot(key: number): number {
+  let slot = hashVoxelKey(key);
+  for (let probe = 0; probe < TABLE_SIZE; probe++) {
+    if (tblStamp[slot] !== currentStamp) {
+      tblStamp[slot] = currentStamp;
+      tblKey[slot] = key;
+      tblG[slot] = Number.POSITIVE_INFINITY;
+      tblParent[slot] = -1;
+      tblClosed[slot] = 0;
+      return slot;
+    }
+    if (tblKey[slot] === key) return slot;
+    slot = (slot + 1) & TABLE_MASK;
+  }
+  return -1;
+}
+
+function findSlot(key: number): number {
+  let slot = hashVoxelKey(key);
+  for (let probe = 0; probe < TABLE_SIZE; probe++) {
+    if (tblStamp[slot] !== currentStamp) return -1;
+    if (tblKey[slot] === key) return slot;
+    slot = (slot + 1) & TABLE_MASK;
+  }
+  return -1;
+}
+
 /** True if an entity of height 2 can stand at integer voxel (x, y, z). */
 export function isStandable(buffers: Readonly<WorldBuffers>, x: number, y: number, z: number): boolean {
   if (!inBounds(x, y, z) || y <= 0 || y >= 126) return false;
-  const below = getBlockId(buffers, x, y - 1, z);
-  const feet = getBlockId(buffers, x, y, z);
-  const head = getBlockId(buffers, x, y + 1, z);
-  return isBlockSolid(below) && !isBlockSolid(feet) && !isBlockSolid(head);
+  const idx = voxelIndex(x, y, z);
+  const { voxels } = buffers;
+  return (
+    isBlockSolid(voxels[idx - Y_STRIDE]! & 0x0fff) &&
+    !isBlockSolid(voxels[idx]! & 0x0fff) &&
+    !isBlockSolid(voxels[idx + Y_STRIDE]! & 0x0fff)
+  );
 }
 
 /**
  * Bounded 3D voxel A* supporting 1-voxel step-up/step-down and caves/shelters.
- * Falls back to a direct local-steering waypoint if node budget is exhausted.
+ * Uses a generation-stamped flat scratch hash table and typed heap (zero Map/Set GC churn).
  */
 export function findVoxelPath(
   buffers: Readonly<WorldBuffers>,
@@ -47,21 +99,20 @@ export function findVoxelPath(
   if (sx === gx && sy === gy && sz === gz) return [];
   if (!inBounds(sx, sy, sz) || !inBounds(gx, gy, gz)) return [];
 
+  // Advance generation stamp (handle 32-bit wrap cleanly)
+  currentStamp = (currentStamp + 1) >>> 0;
+  if (currentStamp === 0) {
+    tblStamp.fill(0);
+    currentStamp = 1;
+  }
+
   const startKey = voxelIndex(sx, sy, sz);
   const goalKey = voxelIndex(gx, gy, gz);
 
-  const gScore = new Map<number, number>();
-  const cameFrom = new Map<number, number>();
-  const closed = new Set<number>();
-
-  // Lightweight binary min-heap on [fScore, voxelKey]
-  const heapKeys: number[] = [];
-  const heapF: number[] = [];
-
+  let heapSize = 0;
   const pushHeap = (key: number, f: number): void => {
-    let i = heapKeys.length;
-    heapKeys.push(key);
-    heapF.push(f);
+    if (heapSize >= TABLE_SIZE) return;
+    let i = heapSize++;
     while (i > 0) {
       const p = (i - 1) >>> 1;
       if (heapF[p]! <= f) break;
@@ -75,17 +126,17 @@ export function findVoxelPath(
 
   const popHeap = (): number => {
     const top = heapKeys[0]!;
-    const lastKey = heapKeys.pop()!;
-    const lastF = heapF.pop()!;
-    if (heapKeys.length > 0) {
+    heapSize--;
+    if (heapSize > 0) {
+      const lastKey = heapKeys[heapSize]!;
+      const lastF = heapF[heapSize]!;
       let i = 0;
-      const n = heapKeys.length;
       while (true) {
         const l = (i << 1) + 1;
         const r = l + 1;
         let smallest = i;
-        if (l < n && heapF[l]! < lastF) smallest = l;
-        if (r < n && heapF[r]! < (smallest === i ? lastF : heapF[l]!)) smallest = r;
+        if (l < heapSize && heapF[l]! < lastF) smallest = l;
+        if (r < heapSize && heapF[r]! < (smallest === i ? lastF : heapF[l]!)) smallest = r;
         if (smallest === i) break;
         heapKeys[i] = heapKeys[smallest]!;
         heapF[i] = heapF[smallest]!;
@@ -100,21 +151,24 @@ export function findVoxelPath(
   const heuristic = (x: number, y: number, z: number): number =>
     Math.abs(x - gx) + Math.abs(y - gy) + Math.abs(z - gz);
 
-  gScore.set(startKey, 0);
+  const startSlot = findOrInsertSlot(startKey);
+  tblG[startSlot] = 0;
   pushHeap(startKey, heuristic(sx, sy, sz));
 
   let bestKey = startKey;
   let bestH = heuristic(sx, sy, sz);
   let expanded = 0;
+  const { voxels } = buffers;
 
-  while (heapKeys.length > 0 && expanded < maxExpandedNodes) {
+  while (heapSize > 0 && expanded < maxExpandedNodes) {
     const current = popHeap();
-    if (closed.has(current)) continue;
-    closed.add(current);
+    const curSlot = findSlot(current);
+    if (curSlot === -1 || tblClosed[curSlot] === 1) continue;
+    tblClosed[curSlot] = 1;
     expanded++;
 
     if (current === goalKey) {
-      return reconstructPath(cameFrom, current);
+      return reconstructPath(current);
     }
 
     const cx = current & 0x1ff;
@@ -127,54 +181,64 @@ export function findVoxelPath(
       bestKey = current;
     }
 
-    const curG = gScore.get(current) ?? Number.POSITIVE_INFINITY;
+    const curG = tblG[curSlot]!;
 
     for (let d = 0; d < 4; d++) {
       const dir = HORIZONTAL_DIRS[d]!;
       const nx = cx + dir[0];
       const nz = cz + dir[1];
+      if (((nx | nz) >>> 9) !== 0) continue;
 
-      // Try same level, step up (+1), or step down (-1)
-      for (const dy of [0, 1, -1]) {
+      for (let dyIdx = 0; dyIdx < 3; dyIdx++) {
+        const dy = dyIdx === 0 ? 0 : dyIdx === 1 ? 1 : -1;
         const ny = cy + dy;
-        if (!isStandable(buffers, nx, ny, nz)) continue;
-        // For step-up, ensure headroom above current position
+        if (ny <= 0 || ny >= 126) continue;
+
+        const nKey = (ny << 18) | (nz << 9) | nx;
+        if (
+          !isBlockSolid(voxels[nKey - Y_STRIDE]! & 0x0fff) ||
+          isBlockSolid(voxels[nKey]! & 0x0fff) ||
+          isBlockSolid(voxels[nKey + Y_STRIDE]! & 0x0fff)
+        ) {
+          continue;
+        }
         if (dy === 1 && isBlockSolid(getBlockId(buffers, cx, cy + 2, cz))) continue;
 
-        const nKey = voxelIndex(nx, ny, nz);
-        if (closed.has(nKey)) continue;
+        const nSlot = findOrInsertSlot(nKey);
+        if (nSlot === -1 || tblClosed[nSlot] === 1) break;
 
-        const feetDef = getBlockDef(getBlockId(buffers, nx, ny, nz));
+        const feetDef = getBlockDef(voxels[nKey]! & 0x0fff);
         const stepCost = feetDef.movementCost + (dy !== 0 ? 0.35 : 0);
         const tentativeG = curG + stepCost;
 
-        if (tentativeG < (gScore.get(nKey) ?? Number.POSITIVE_INFINITY)) {
-          cameFrom.set(nKey, current);
-          gScore.set(nKey, tentativeG);
+        if (tentativeG < tblG[nSlot]!) {
+          tblParent[nSlot] = current;
+          tblG[nSlot] = tentativeG;
           pushHeap(nKey, tentativeG + heuristic(nx, ny, nz));
         }
-        break; // Found valid elevation at (nx, nz)
+        break;
       }
     }
   }
 
-  // Fallback: return best partial path, or direct steering waypoint
   if (bestKey !== startKey) {
-    return reconstructPath(cameFrom, bestKey);
+    return reconstructPath(bestKey);
   }
   return [{ x: gx, y: gy, z: gz }];
 }
 
-function reconstructPath(cameFrom: Map<number, number>, endKey: number): PathNode[] {
+function reconstructPath(endKey: number): PathNode[] {
   const path: PathNode[] = [];
-  let cur: number | undefined = endKey;
-  while (cur !== undefined && cameFrom.has(cur)) {
+  let cur = endKey;
+  while (cur !== -1) {
+    const slot = findSlot(cur);
+    if (slot === -1 || tblParent[slot] === -1) break;
     path.push({
       x: cur & 0x1ff,
       z: (cur >>> 9) & 0x1ff,
       y: (cur >>> 18) & 0x7f,
     });
-    cur = cameFrom.get(cur);
+    cur = tblParent[slot]!;
   }
   path.reverse();
   return path;

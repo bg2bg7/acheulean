@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Acheulean — Early Stone Age social predator voxel survival engine (headless TypeScript/Bun simulation)",
   "type": "module",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "main": "src/index.ts",
   "scripts": {
     "test": "bun test",

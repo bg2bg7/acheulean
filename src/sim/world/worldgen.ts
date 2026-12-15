@@ -124,17 +124,17 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
 
   const waterLevel = 22;
   const surfaceHeights = new Uint8Array(WORLD_X * WORLD_Z);
+  let maxH = waterLevel;
 
+  // 1. Compute 2D heightmap first
   for (let z = 0; z < WORLD_Z; z++) {
     const riverCenterX = 256 + Math.sin(z * 0.022) * 36 + Math.cos(z * 0.05) * 10;
+    const dzNorm = Math.abs(z - 256) / 256;
+    const rowOffset = z << 9;
 
     for (let x = 0; x < WORLD_X; x++) {
-      // Normalized distance from valley center along X (ridges on east/west)
       const dxNorm = Math.abs(x - 256) / 256;
       const ridgeHeight = Math.pow(dxNorm, 2.4) * 58;
-
-      // North/south walls except central corridor (x in 210..302)
-      const dzNorm = Math.abs(z - 256) / 256;
       const inCorridor = Math.abs(x - 256) < 42;
       const endWall = inCorridor ? 0 : Math.pow(Math.max(0, dzNorm - 0.72) / 0.28, 2.0) * 44;
 
@@ -144,23 +144,29 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
 
       const rawH = Math.round(24 + ridgeHeight + endWall + hills - riverCarve);
       const h = Math.max(4, Math.min(WORLD_Y - 10, rawH));
-      surfaceHeights[(z << 9) | x] = h;
+      surfaceHeights[rowOffset | x] = h;
+      if (h > maxH) maxH = h;
+    }
+  }
 
-      for (let y = 0; y <= h; y++) {
-        let block = BlockId.Stone;
-        if (y === h) {
-          if (h <= waterLevel + 1) block = BlockId.Sand;
-          else if (h >= 66) block = BlockId.Snow;
-          else block = BlockId.Grass;
-        } else if (y >= h - 3) {
-          block = h <= waterLevel + 1 ? BlockId.Clay : BlockId.Dirt;
-        }
-        voxels[voxelIndex(x, y, z)] = block;
-      }
-
-      if (h < waterLevel) {
-        for (let y = h + 1; y <= waterLevel; y++) {
-          voxels[voxelIndex(x, y, z)] = BlockId.Water;
+  // 2. Fill voxels in strictly Y-major sequential memory order (zero 262 KB striding)
+  for (let y = 0; y <= maxH; y++) {
+    const yBase = y << 18;
+    for (let z = 0; z < WORLD_Z; z++) {
+      const colRow = z << 9;
+      const rowBase = yBase | colRow;
+      for (let x = 0; x < WORLD_X; x++) {
+        const h = surfaceHeights[colRow | x]!;
+        if (y <= h) {
+          if (y === h) {
+            voxels[rowBase | x] = h <= waterLevel + 1 ? BlockId.Sand : h >= 66 ? BlockId.Snow : BlockId.Grass;
+          } else if (y >= h - 3) {
+            voxels[rowBase | x] = h <= waterLevel + 1 ? BlockId.Clay : BlockId.Dirt;
+          } else {
+            voxels[rowBase | x] = BlockId.Stone;
+          }
+        } else if (y <= waterLevel) {
+          voxels[rowBase | x] = BlockId.Water;
         }
       }
     }
@@ -210,8 +216,8 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
   setBlockId(buffers, campX + 3, campY - 1, campZ, BlockId.CachePit);
   registerStorageNode(overlays, campX + 3, campY - 1, campZ, StorageKind.CachePit, 0);
 
-  // Initialize skylight and hearth blocklight
-  initSkylight(buffers);
+  // Initialize skylight (fresh buffer: skip clearing pass) and hearth blocklight
+  initSkylight(buffers, true);
   addBlocklight(buffers, null, campX, campY, campZ, 15);
 
   const northY = surfaceHeights[(16 << 9) | 256]! + 1;

@@ -85,6 +85,9 @@ export function evaluateHerbivoreDetection(
   };
 }
 
+const scratchLivingHumans: ActorRecord[] = [];
+const scratchDeadCarcasses: ActorRecord[] = [];
+
 /**
  * Steps herbivore sensory checks & flee behavior, and predator stalking/scavenging.
  */
@@ -93,14 +96,14 @@ export function stepFaunaEcology(
   pool: EntityPool,
   clock: Readonly<WorldClockState>,
 ): void {
-  const livingHumans: ActorRecord[] = [];
-  const deadCarcasses: ActorRecord[] = [];
+  scratchLivingHumans.length = 0;
+  scratchDeadCarcasses.length = 0;
 
   for (const actor of pool.records.values()) {
     if (actor.species === Species.Human && actor.alive) {
-      livingHumans.push(actor);
+      scratchLivingHumans.push(actor);
     } else if (isHerbivore(actor.species) && !actor.alive && !actor.butchered) {
-      deadCarcasses.push(actor);
+      scratchDeadCarcasses.push(actor);
     }
   }
 
@@ -108,9 +111,9 @@ export function stepFaunaEcology(
     if (!actor.alive) continue;
 
     if (isHerbivore(actor.species)) {
-      stepHerbivore(buffers, pool, clock, actor, livingHumans);
+      stepHerbivore(buffers, pool, clock, actor, scratchLivingHumans);
     } else if (isPredator(actor.species)) {
-      stepPredator(pool, actor, livingHumans, deadCarcasses);
+      stepPredator(pool, actor, scratchLivingHumans, scratchDeadCarcasses);
     }
   }
 }

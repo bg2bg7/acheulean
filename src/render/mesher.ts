@@ -178,9 +178,17 @@ function computeCornerAO(
   return 3 - (s1 + s2 + corner);
 }
 
+// Reusable module-level scratch buffers (max 16*16*16*6 = 24,576 quads -> 196,608 u32 verts, 147,456 u32 indices)
+const EMPTY_U32 = new Uint32Array(0);
+let scratchVerts = new Uint32Array(4096 * 8);
+let scratchIndices = new Uint32Array(4096 * 6);
+
+const Y_STRIDE = 1 << 18;
+const Z_STRIDE = 1 << 9;
+
 /**
  * Pure, read-only face-culling mesher with 2-bit baked vertex AO and 4-bit sky/block lighting.
- * Emits faces only when adjacent to AIR or non-opaque voxels.
+ * Uses direct Y-major row indexing and reusable scratch buffers (zero pinned over-allocations).
  */
 export function meshChunk(
   buffers: Readonly<WorldBuffers>,
@@ -189,69 +197,92 @@ export function meshChunk(
   cz: number,
 ): ChunkMeshData {
   if (!chunkInBounds(cx, cy, cz)) {
-    return { vertices: new Uint32Array(0), indices: new Uint32Array(0), quadCount: 0 };
+    return { vertices: EMPTY_U32, indices: EMPTY_U32, quadCount: 0 };
   }
 
+  const { voxels, light } = buffers;
   const baseX = cx << 4;
   const baseY = cy << 4;
   const baseZ = cz << 4;
 
-  // Dynamic growth buffers (initial capacity for 512 quads)
-  let vertCap = 512 * 4 * 2;
-  let idxCap = 512 * 6;
-  let vertices = new Uint32Array(vertCap);
-  let indices = new Uint32Array(idxCap);
   let vertCursor = 0;
   let idxCursor = 0;
   let quadCount = 0;
 
   for (let ly = 0; ly < CHUNK_SIZE; ly++) {
     const wy = baseY + ly;
+    const yBase = wy << 18;
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
+      const rowBase = yBase | (wz << 9) | baseX;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
-        const wx = baseX + lx;
-        const blockId = getBlockId(buffers, wx, wy, wz);
+        const vIdx = rowBase + lx;
+        const blockId = voxels[vIdx]! & 0x0fff;
         if (blockId === BlockId.Air) continue;
 
+        const wx = baseX + lx;
         const def = getBlockDef(blockId);
+        const isInterior = wx > 0 && wx < 511 && wy > 0 && wy < 127 && wz > 0 && wz < 511;
 
         for (let f = 0; f < 6; f++) {
           const face = FACES[f]!;
           const nx = wx + face.nx;
           const ny = wy + face.ny;
           const nz = wz + face.nz;
-          const neighborId = getBlockId(buffers, nx, ny, nz);
 
-          // Face culling: skip if neighbor is opaque (or identical fluid/transparent block)
-          if (isBlockOpaque(neighborId) || (!def.opaque && neighborId === blockId)) {
-            continue;
+          let neighborId: number;
+          let sky: number;
+          let blk: number;
+          if (isInterior) {
+            const nIdx = vIdx + face.nx + face.nz * Z_STRIDE + face.ny * Y_STRIDE;
+            neighborId = voxels[nIdx]! & 0x0fff;
+            if (isBlockOpaque(neighborId) || (!def.opaque && neighborId === blockId)) continue;
+            const lv = light[nIdx]!;
+            sky = (lv & 0xf0) >>> 4;
+            blk = lv & 0x0f;
+          } else {
+            neighborId = getBlockId(buffers, nx, ny, nz);
+            if (isBlockOpaque(neighborId) || (!def.opaque && neighborId === blockId)) continue;
+            sky = getSkylight(buffers, nx, ny, nz);
+            blk = getBlocklight(buffers, nx, ny, nz);
           }
 
-          // Ensure capacity
-          if (vertCursor + 8 > vertCap) {
-            vertCap *= 2;
-            const nextV = new Uint32Array(vertCap);
-            nextV.set(vertices);
-            vertices = nextV;
+          // Ensure scratch capacity
+          if (vertCursor + 8 > scratchVerts.length) {
+            const nextV = new Uint32Array(scratchVerts.length * 2);
+            nextV.set(scratchVerts);
+            scratchVerts = nextV;
           }
-          if (idxCursor + 6 > idxCap) {
-            idxCap *= 2;
-            const nextI = new Uint32Array(idxCap);
-            nextI.set(indices);
-            indices = nextI;
+          if (idxCursor + 6 > scratchIndices.length) {
+            const nextI = new Uint32Array(scratchIndices.length * 2);
+            nextI.set(scratchIndices);
+            scratchIndices = nextI;
           }
 
-          const sky = getSkylight(buffers, nx, ny, nz);
-          const blk = getBlocklight(buffers, nx, ny, nz);
           const baseVertex = quadCount * 4;
-          const aos: [number, number, number, number] = [3, 3, 3, 3];
+          let ao0 = 3, ao1 = 3, ao2 = 3, ao3 = 3;
 
           for (let ci = 0; ci < 4; ci++) {
             const c = face.corners[ci]!;
-            const ao = computeCornerAO(buffers, wx, wy, wz, c);
-            aos[ci] = ao;
-            vertices[vertCursor++] = packVertexU32_0(
+            let ao: number;
+            if (isInterior) {
+              const s1 = isBlockOpaque(voxels[vIdx + c.aoS1[0] + c.aoS1[2] * Z_STRIDE + c.aoS1[1] * Y_STRIDE]! & 0x0fff) ? 1 : 0;
+              const s2 = isBlockOpaque(voxels[vIdx + c.aoS2[0] + c.aoS2[2] * Z_STRIDE + c.aoS2[1] * Y_STRIDE]! & 0x0fff) ? 1 : 0;
+              if (s1 && s2) {
+                ao = 0;
+              } else {
+                const cr = isBlockOpaque(voxels[vIdx + c.aoC[0] + c.aoC[2] * Z_STRIDE + c.aoC[1] * Y_STRIDE]! & 0x0fff) ? 1 : 0;
+                ao = 3 - (s1 + s2 + cr);
+              }
+            } else {
+              ao = computeCornerAO(buffers, wx, wy, wz, c);
+            }
+            if (ci === 0) ao0 = ao;
+            else if (ci === 1) ao1 = ao;
+            else if (ci === 2) ao2 = ao;
+            else ao3 = ao;
+
+            scratchVerts[vertCursor++] = packVertexU32_0(
               lx + c.dx,
               ly + c.dy,
               lz + c.dz,
@@ -260,24 +291,24 @@ export function meshChunk(
               sky,
               blk,
             );
-            vertices[vertCursor++] = packVertexU32_1(def.textureId, c.u, c.v);
+            scratchVerts[vertCursor++] = packVertexU32_1(def.textureId, c.u, c.v);
           }
 
           // Flip quad diagonal to eliminate AO interpolation anisotropy while preserving CCW winding
-          if (aos[0] + aos[2] > aos[1] + aos[3]) {
-            indices[idxCursor++] = baseVertex;
-            indices[idxCursor++] = baseVertex + 1;
-            indices[idxCursor++] = baseVertex + 2;
-            indices[idxCursor++] = baseVertex;
-            indices[idxCursor++] = baseVertex + 2;
-            indices[idxCursor++] = baseVertex + 3;
+          if (ao0 + ao2 > ao1 + ao3) {
+            scratchIndices[idxCursor++] = baseVertex;
+            scratchIndices[idxCursor++] = baseVertex + 1;
+            scratchIndices[idxCursor++] = baseVertex + 2;
+            scratchIndices[idxCursor++] = baseVertex;
+            scratchIndices[idxCursor++] = baseVertex + 2;
+            scratchIndices[idxCursor++] = baseVertex + 3;
           } else {
-            indices[idxCursor++] = baseVertex + 1;
-            indices[idxCursor++] = baseVertex + 2;
-            indices[idxCursor++] = baseVertex + 3;
-            indices[idxCursor++] = baseVertex + 1;
-            indices[idxCursor++] = baseVertex + 3;
-            indices[idxCursor++] = baseVertex;
+            scratchIndices[idxCursor++] = baseVertex + 1;
+            scratchIndices[idxCursor++] = baseVertex + 2;
+            scratchIndices[idxCursor++] = baseVertex + 3;
+            scratchIndices[idxCursor++] = baseVertex + 1;
+            scratchIndices[idxCursor++] = baseVertex + 3;
+            scratchIndices[idxCursor++] = baseVertex;
           }
 
           quadCount++;
@@ -286,9 +317,13 @@ export function meshChunk(
     }
   }
 
+  if (quadCount === 0) {
+    return { vertices: EMPTY_U32, indices: EMPTY_U32, quadCount: 0 };
+  }
+
   return {
-    vertices: vertices.subarray(0, vertCursor),
-    indices: indices.subarray(0, idxCursor),
+    vertices: scratchVerts.slice(0, vertCursor),
+    indices: scratchIndices.slice(0, idxCursor),
     quadCount,
   };
 }

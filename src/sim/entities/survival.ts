@@ -2,7 +2,7 @@ import { TICK_DT, type WorldClockState } from "../clock.ts";
 import { decayFoodFreshness } from "../items/food.ts";
 import { dryInventoryNearFire, getEffectiveInsulation } from "../items/inventory.ts";
 import { StorageKind, addBloodDecal, type WorldOverlays } from "../world/overlays.ts";
-import { evaluateSomaticReport, stepNutrition } from "./nutrition.ts";
+import { getClottingMultiplier, getStaminaCapMultiplier, stepNutrition } from "./nutrition.ts";
 import { ActorState, Species, type EntityPool } from "./pool.ts";
 import { stepFoodPsychology } from "./psychology.ts";
 
@@ -82,8 +82,7 @@ export function stepSurvival(
       const targetTemp = nearLitHearth ? 37.0 : 37.0 - Math.max(0, coldDelta - lipidBuffer) * 0.15;
       pool.bodyTempC[id] = pool.bodyTempC[id]! + (targetTemp - pool.bodyTempC[id]!) * 0.01;
 
-      const somatic = evaluateSomaticReport(actor.nutrition, pool.bodyTempC[id]!);
-      clottingMult = somatic.clottingMultiplier;
+      clottingMult = getClottingMultiplier(actor.nutrition);
 
       if (nearLitHearth && (clock.tick % 10) === 0) {
         dryInventoryNearFire(actor.inventory, 4);
@@ -95,7 +94,7 @@ export function stepSurvival(
       }
 
       // Stamina recovery capped by hidden mineral/protein/rabbit-starvation state
-      const staminaCap = 100 * somatic.staminaCapMultiplier;
+      const staminaCap = 100 * getStaminaCapMultiplier(actor.nutrition);
       const speedSq = pool.vx[id]! ** 2 + pool.vz[id]! ** 2;
       if (speedSq < 4) {
         pool.stamina[id] = Math.min(staminaCap, pool.stamina[id]! + 6 * TICK_DT);

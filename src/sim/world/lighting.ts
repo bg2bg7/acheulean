@@ -7,7 +7,6 @@ import {
   WORLD_X,
   WORLD_Y,
   WORLD_Z,
-  decodeVoxelIndex,
   inBounds,
   setBlockId,
   setMetadata,
@@ -16,101 +15,117 @@ import {
 } from "./buffers.ts";
 import { markVoxelDirty, type ChunkTracker } from "./chunks.ts";
 
-const DIRS: readonly (readonly [number, number, number])[] = [
-  [1, 0, 0],
-  [-1, 0, 0],
-  [0, 1, 0],
-  [0, -1, 0],
-  [0, 0, 1],
-  [0, 0, -1],
-];
+const Y_STRIDE = 1 << 18; // 262,144
+const Z_STRIDE = 1 << 9;  // 512
 
-class IntQueue {
+/** Power-of-2 circular ring buffer queue — zero copyWithin, zero GC churn. */
+class RingQueue {
   private data: Int32Array;
+  private mask: number;
   private head = 0;
   private tail = 0;
+  private count = 0;
 
-  constructor(initialCapacity = 16384) {
-    this.data = new Int32Array(initialCapacity);
+  constructor(initialPowerOf2 = 65536) {
+    this.data = new Int32Array(initialPowerOf2);
+    this.mask = initialPowerOf2 - 1;
   }
 
   get length(): number {
-    return this.tail - this.head;
+    return this.count;
   }
 
   push(val: number): void {
-    if (this.tail >= this.data.length) {
-      if (this.head > 0) {
-        const len = this.tail - this.head;
-        this.data.copyWithin(0, this.head, this.tail);
-        this.head = 0;
-        this.tail = len;
+    if (this.count >= this.data.length) {
+      const oldLen = this.data.length;
+      const newLen = oldLen << 1;
+      const next = new Int32Array(newLen);
+      for (let i = 0; i < this.count; i++) {
+        next[i] = this.data[(this.head + i) & this.mask]!;
       }
-      if (this.tail >= this.data.length) {
-        const next = new Int32Array(this.data.length * 2);
-        next.set(this.data);
-        this.data = next;
-      }
+      this.data = next;
+      this.mask = newLen - 1;
+      this.head = 0;
+      this.tail = this.count;
     }
-    this.data[this.tail++] = val;
+    this.data[this.tail] = val;
+    this.tail = (this.tail + 1) & this.mask;
+    this.count++;
   }
 
   shift(): number {
-    return this.data[this.head++]!;
+    const v = this.data[this.head]!;
+    this.head = (this.head + 1) & this.mask;
+    this.count--;
+    return v;
   }
 
   reset(): void {
     this.head = 0;
     this.tail = 0;
+    this.count = 0;
   }
 }
 
-const skyAddQ = new IntQueue(65536);
-const skyRemIdxQ = new IntQueue(65536);
-const skyRemValQ = new IntQueue(65536);
+const skyAddQ = new RingQueue(65536);
+const skyRemIdxQ = new RingQueue(65536);
+const skyRemValQ = new RingQueue(65536);
 
-const blkAddQ = new IntQueue(32768);
-const blkRemIdxQ = new IntQueue(32768);
-const blkRemValQ = new IntQueue(32768);
+const blkAddQ = new RingQueue(32768);
+const blkRemIdxQ = new RingQueue(32768);
+const blkRemValQ = new RingQueue(32768);
+
+// Reusable 256 KB column-blocked mask for cache-friendly Y-major skylight init
+const skyBlockedMask = new Uint8Array(WORLD_X * WORLD_Z);
 
 /**
- * Full-world skylight initialization:
- * 1. Top-down pass fills unobstructed columns with skylight 15.
- * 2. Seeds BFS for voxels adjacent to shaded cavities/overhangs.
+ * Cache-friendly Y-major full-world skylight initialization:
+ * Sweeps y = 127 down to 0 sequentially (zero 262 KB column striding),
+ * tracking opaque columns in a 256 KB L2-resident mask and seeding BFS
+ * only along sunlit boundaries bordering shaded non-opaque cavities.
  */
-export function initSkylight(buffers: WorldBuffers): void {
+export function initSkylight(buffers: WorldBuffers, assumeClear = false): void {
   const { voxels, light } = buffers;
-  // Clear skylight bits while preserving blocklight
-  for (let i = 0; i < light.length; i++) {
-    light[i] = light[i]! & BLOCKLIGHT_MASK;
-  }
-
-  skyAddQ.reset();
-
-  for (let z = 0; z < WORLD_Z; z++) {
-    for (let x = 0; x < WORLD_X; x++) {
-      for (let y = WORLD_Y - 1; y >= 0; y--) {
-        const idx = voxelIndex(x, y, z);
-        if (isBlockOpaque(voxels[idx]! & BLOCK_ID_MASK)) {
-          break;
-        }
-        light[idx] = (light[idx]! & BLOCKLIGHT_MASK) | (15 << SKYLIGHT_SHIFT);
-      }
+  if (!assumeClear) {
+    for (let i = 0; i < light.length; i++) {
+      light[i] = light[i]! & BLOCKLIGHT_MASK;
     }
   }
 
-  // Enqueue sunlit voxels that border a non-opaque voxel with skylight < 14
-  for (let y = 0; y < WORLD_Y; y++) {
+  skyBlockedMask.fill(0);
+  skyAddQ.reset();
+
+  for (let y = WORLD_Y - 1; y >= 0; y--) {
+    const yBase = y << 18;
     for (let z = 0; z < WORLD_Z; z++) {
+      const colRow = z << 9;
+      const rowBase = yBase | colRow;
       for (let x = 0; x < WORLD_X; x++) {
-        const idx = voxelIndex(x, y, z);
-        if (((light[idx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) !== 15) continue;
-        let bordersDark = false;
-        if (x > 0 && !isBlockOpaque(voxels[idx - 1]! & BLOCK_ID_MASK) && ((light[idx - 1]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < 14) bordersDark = true;
-        else if (x < WORLD_X - 1 && !isBlockOpaque(voxels[idx + 1]! & BLOCK_ID_MASK) && ((light[idx + 1]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < 14) bordersDark = true;
-        else if (z > 0 && !isBlockOpaque(voxels[idx - 512]! & BLOCK_ID_MASK) && ((light[idx - 512]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < 14) bordersDark = true;
-        else if (z < WORLD_Z - 1 && !isBlockOpaque(voxels[idx + 512]! & BLOCK_ID_MASK) && ((light[idx + 512]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < 14) bordersDark = true;
-        if (bordersDark) {
+        const col = colRow | x;
+        if (skyBlockedMask[col] === 1) continue;
+        const idx = rowBase | x;
+        if (isBlockOpaque(voxels[idx]! & BLOCK_ID_MASK)) {
+          skyBlockedMask[col] = 1;
+        } else {
+          light[idx] = (light[idx]! & BLOCKLIGHT_MASK) | (15 << SKYLIGHT_SHIFT);
+        }
+      }
+    }
+
+    // Enqueue sunlit voxels on this slice that border a blocked non-opaque neighbor
+    for (let z = 0; z < WORLD_Z; z++) {
+      const colRow = z << 9;
+      const rowBase = yBase | colRow;
+      for (let x = 0; x < WORLD_X; x++) {
+        const col = colRow | x;
+        if (skyBlockedMask[col] === 1) continue;
+        const idx = rowBase | x;
+        if (
+          (x > 0 && skyBlockedMask[col - 1] === 1 && !isBlockOpaque(voxels[idx - 1]! & BLOCK_ID_MASK)) ||
+          (x < WORLD_X - 1 && skyBlockedMask[col + 1] === 1 && !isBlockOpaque(voxels[idx + 1]! & BLOCK_ID_MASK)) ||
+          (z > 0 && skyBlockedMask[col - Z_STRIDE] === 1 && !isBlockOpaque(voxels[idx - Z_STRIDE]! & BLOCK_ID_MASK)) ||
+          (z < WORLD_Z - 1 && skyBlockedMask[col + Z_STRIDE] === 1 && !isBlockOpaque(voxels[idx + Z_STRIDE]! & BLOCK_ID_MASK))
+        ) {
           skyAddQ.push(idx);
         }
       }
@@ -126,33 +141,73 @@ function propagateSkylightBFS(buffers: WorldBuffers, tracker: ChunkTracker | nul
     const idx = skyAddQ.shift();
     const level = (light[idx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT;
     if (level <= 1) continue;
-    const { x, y, z } = decodeVoxelIndex(idx);
 
-    for (let d = 0; d < 6; d++) {
-      const dir = DIRS[d]!;
-      const nx = x + dir[0];
-      const ny = y + dir[1];
-      const nz = z + dir[2];
-      if (!inBounds(nx, ny, nz)) continue;
+    const x = idx & 0x1ff;
+    const z = (idx >>> 9) & 0x1ff;
+    const y = (idx >>> 18) & 0x7f;
+    const nextSide = level - 1;
 
-      const nIdx = voxelIndex(nx, ny, nz);
-      if (isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) continue;
-
-      // Skylight 15 propagates straight down without attenuation
-      const nextLevel = (dir[1] === -1 && level === 15) ? 15 : level - 1;
-      const curLevel = (light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT;
-      if (nextLevel > curLevel) {
-        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextLevel << SKYLIGHT_SHIFT);
+    // +X
+    if (x < WORLD_X - 1) {
+      const nIdx = idx + 1;
+      if (!isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK) && ((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < nextSide) {
+        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextSide << SKYLIGHT_SHIFT);
         skyAddQ.push(nIdx);
-        if (tracker) markVoxelDirty(tracker, nx, ny, nz);
+        if (tracker) markVoxelDirty(tracker, x + 1, y, z);
+      }
+    }
+    // -X
+    if (x > 0) {
+      const nIdx = idx - 1;
+      if (!isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK) && ((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < nextSide) {
+        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextSide << SKYLIGHT_SHIFT);
+        skyAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x - 1, y, z);
+      }
+    }
+    // +Z
+    if (z < WORLD_Z - 1) {
+      const nIdx = idx + Z_STRIDE;
+      if (!isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK) && ((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < nextSide) {
+        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextSide << SKYLIGHT_SHIFT);
+        skyAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y, z + 1);
+      }
+    }
+    // -Z
+    if (z > 0) {
+      const nIdx = idx - Z_STRIDE;
+      if (!isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK) && ((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < nextSide) {
+        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextSide << SKYLIGHT_SHIFT);
+        skyAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y, z - 1);
+      }
+    }
+    // +Y
+    if (y < WORLD_Y - 1) {
+      const nIdx = idx + Y_STRIDE;
+      if (!isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK) && ((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < nextSide) {
+        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextSide << SKYLIGHT_SHIFT);
+        skyAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y + 1, z);
+      }
+    }
+    // -Y (skylight 15 propagates downward without attenuation)
+    if (y > 0) {
+      const nIdx = idx - Y_STRIDE;
+      const nextDown = level === 15 ? 15 : nextSide;
+      if (!isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK) && ((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) < nextDown) {
+        light[nIdx] = (light[nIdx]! & BLOCKLIGHT_MASK) | (nextDown << SKYLIGHT_SHIFT);
+        skyAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y - 1, z);
       }
     }
   }
 }
 
-function removeSkylightAt(buffers: WorldBuffers, tracker: ChunkTracker | null, x: number, y: number, z: number): void {
-  const { voxels, light } = buffers;
-  const startIdx = voxelIndex(x, y, z);
+function removeSkylightAt(buffers: WorldBuffers, tracker: ChunkTracker | null, sx: number, sy: number, sz: number): void {
+  const { light } = buffers;
+  const startIdx = voxelIndex(sx, sy, sz);
   const startVal = (light[startIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT;
   if (startVal === 0) return;
 
@@ -161,37 +216,36 @@ function removeSkylightAt(buffers: WorldBuffers, tracker: ChunkTracker | null, x
   skyAddQ.reset();
 
   light[startIdx] = light[startIdx]! & BLOCKLIGHT_MASK;
-  if (tracker) markVoxelDirty(tracker, x, y, z);
+  if (tracker) markVoxelDirty(tracker, sx, sy, sz);
   skyRemIdxQ.push(startIdx);
   skyRemValQ.push(startVal);
+
+  const checkNeighbor = (nIdx: number, nx: number, ny: number, nz: number, oldVal: number, isDown: boolean): void => {
+    const nVal = (light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT;
+    if (nVal === 0) return;
+    if ((isDown && oldVal === 15 && nVal === 15) || nVal < oldVal) {
+      light[nIdx] = light[nIdx]! & BLOCKLIGHT_MASK;
+      if (tracker) markVoxelDirty(tracker, nx, ny, nz);
+      skyRemIdxQ.push(nIdx);
+      skyRemValQ.push(nVal);
+    } else {
+      skyAddQ.push(nIdx);
+    }
+  };
 
   while (skyRemIdxQ.length > 0) {
     const idx = skyRemIdxQ.shift();
     const oldVal = skyRemValQ.shift();
-    const pos = decodeVoxelIndex(idx);
+    const x = idx & 0x1ff;
+    const z = (idx >>> 9) & 0x1ff;
+    const y = (idx >>> 18) & 0x7f;
 
-    for (let d = 0; d < 6; d++) {
-      const dir = DIRS[d]!;
-      const nx = pos.x + dir[0];
-      const ny = pos.y + dir[1];
-      const nz = pos.z + dir[2];
-      if (!inBounds(nx, ny, nz)) continue;
-
-      const nIdx = voxelIndex(nx, ny, nz);
-      const nVal = (light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT;
-      if (nVal === 0) continue;
-
-      const isDirectColumnDrop = dir[1] === -1 && oldVal === 15 && nVal === 15;
-      if (isDirectColumnDrop || nVal < oldVal) {
-        light[nIdx] = light[nIdx]! & BLOCKLIGHT_MASK;
-        if (tracker) markVoxelDirty(tracker, nx, ny, nz);
-        skyRemIdxQ.push(nIdx);
-        skyRemValQ.push(nVal);
-      } else {
-        // Boundary light source >= oldVal survives and refills vacated space
-        skyAddQ.push(nIdx);
-      }
-    }
+    if (x < WORLD_X - 1) checkNeighbor(idx + 1, x + 1, y, z, oldVal, false);
+    if (x > 0) checkNeighbor(idx - 1, x - 1, y, z, oldVal, false);
+    if (z < WORLD_Z - 1) checkNeighbor(idx + Z_STRIDE, x, y, z + 1, oldVal, false);
+    if (z > 0) checkNeighbor(idx - Z_STRIDE, x, y, z - 1, oldVal, false);
+    if (y < WORLD_Y - 1) checkNeighbor(idx + Y_STRIDE, x, y + 1, z, oldVal, false);
+    if (y > 0) checkNeighbor(idx - Y_STRIDE, x, y - 1, z, oldVal, true);
   }
 
   propagateSkylightBFS(buffers, tracker);
@@ -204,7 +258,7 @@ function restoreSkylightAt(buffers: WorldBuffers, tracker: ChunkTracker | null, 
   const idx = voxelIndex(x, y, z);
   const aboveHasFullSky =
     y === WORLD_Y - 1 ||
-    (((light[voxelIndex(x, y + 1, z)]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) === 15);
+    (((light[idx + Y_STRIDE]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) === 15);
 
   if (aboveHasFullSky) {
     light[idx] = (light[idx]! & BLOCKLIGHT_MASK) | (15 << SKYLIGHT_SHIFT);
@@ -212,17 +266,12 @@ function restoreSkylightAt(buffers: WorldBuffers, tracker: ChunkTracker | null, 
     skyAddQ.push(idx);
   }
 
-  for (let d = 0; d < 6; d++) {
-    const dir = DIRS[d]!;
-    const nx = x + dir[0];
-    const ny = y + dir[1];
-    const nz = z + dir[2];
-    if (!inBounds(nx, ny, nz)) continue;
-    const nIdx = voxelIndex(nx, ny, nz);
-    if (((light[nIdx]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) {
-      skyAddQ.push(nIdx);
-    }
-  }
+  if (x < WORLD_X - 1 && ((light[idx + 1]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) skyAddQ.push(idx + 1);
+  if (x > 0 && ((light[idx - 1]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) skyAddQ.push(idx - 1);
+  if (z < WORLD_Z - 1 && ((light[idx + Z_STRIDE]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) skyAddQ.push(idx + Z_STRIDE);
+  if (z > 0 && ((light[idx - Z_STRIDE]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) skyAddQ.push(idx - Z_STRIDE);
+  if (y < WORLD_Y - 1 && ((light[idx + Y_STRIDE]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) skyAddQ.push(idx + Y_STRIDE);
+  if (y > 0 && ((light[idx - Y_STRIDE]! & SKYLIGHT_MASK) >>> SKYLIGHT_SHIFT) > 1) skyAddQ.push(idx - Y_STRIDE);
 
   propagateSkylightBFS(buffers, tracker);
 }
@@ -233,24 +282,58 @@ function propagateBlocklightBFS(buffers: WorldBuffers, tracker: ChunkTracker | n
     const idx = blkAddQ.shift();
     const level = light[idx]! & BLOCKLIGHT_MASK;
     if (level <= 1) continue;
-    const pos = decodeVoxelIndex(idx);
+
+    const x = idx & 0x1ff;
+    const z = (idx >>> 9) & 0x1ff;
+    const y = (idx >>> 18) & 0x7f;
     const nextLevel = level - 1;
 
-    for (let d = 0; d < 6; d++) {
-      const dir = DIRS[d]!;
-      const nx = pos.x + dir[0];
-      const ny = pos.y + dir[1];
-      const nz = pos.z + dir[2];
-      if (!inBounds(nx, ny, nz)) continue;
-
-      const nIdx = voxelIndex(nx, ny, nz);
-      if (isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) continue;
-
-      const curLevel = light[nIdx]! & BLOCKLIGHT_MASK;
-      if (nextLevel > curLevel) {
+    if (x < WORLD_X - 1) {
+      const nIdx = idx + 1;
+      if ((light[nIdx]! & BLOCKLIGHT_MASK) < nextLevel && !isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) {
         light[nIdx] = (light[nIdx]! & SKYLIGHT_MASK) | nextLevel;
         blkAddQ.push(nIdx);
-        if (tracker) markVoxelDirty(tracker, nx, ny, nz);
+        if (tracker) markVoxelDirty(tracker, x + 1, y, z);
+      }
+    }
+    if (x > 0) {
+      const nIdx = idx - 1;
+      if ((light[nIdx]! & BLOCKLIGHT_MASK) < nextLevel && !isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) {
+        light[nIdx] = (light[nIdx]! & SKYLIGHT_MASK) | nextLevel;
+        blkAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x - 1, y, z);
+      }
+    }
+    if (z < WORLD_Z - 1) {
+      const nIdx = idx + Z_STRIDE;
+      if ((light[nIdx]! & BLOCKLIGHT_MASK) < nextLevel && !isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) {
+        light[nIdx] = (light[nIdx]! & SKYLIGHT_MASK) | nextLevel;
+        blkAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y, z + 1);
+      }
+    }
+    if (z > 0) {
+      const nIdx = idx - Z_STRIDE;
+      if ((light[nIdx]! & BLOCKLIGHT_MASK) < nextLevel && !isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) {
+        light[nIdx] = (light[nIdx]! & SKYLIGHT_MASK) | nextLevel;
+        blkAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y, z - 1);
+      }
+    }
+    if (y < WORLD_Y - 1) {
+      const nIdx = idx + Y_STRIDE;
+      if ((light[nIdx]! & BLOCKLIGHT_MASK) < nextLevel && !isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) {
+        light[nIdx] = (light[nIdx]! & SKYLIGHT_MASK) | nextLevel;
+        blkAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y + 1, z);
+      }
+    }
+    if (y > 0) {
+      const nIdx = idx - Y_STRIDE;
+      if ((light[nIdx]! & BLOCKLIGHT_MASK) < nextLevel && !isBlockOpaque(voxels[nIdx]! & BLOCK_ID_MASK)) {
+        light[nIdx] = (light[nIdx]! & SKYLIGHT_MASK) | nextLevel;
+        blkAddQ.push(nIdx);
+        if (tracker) markVoxelDirty(tracker, x, y - 1, z);
       }
     }
   }
@@ -280,17 +363,17 @@ export function addBlocklight(
   propagateBlocklightBFS(buffers, tracker);
 }
 
-/** Removes blocklight at (x, y, z) using two-queue BFS with zero ghost light. */
+/** Removes blocklight at (x, y, z) using two-queue BFS with zero ghost light and zero allocations. */
 export function removeBlocklight(
   buffers: WorldBuffers,
   tracker: ChunkTracker | null,
-  x: number,
-  y: number,
-  z: number,
+  sx: number,
+  sy: number,
+  sz: number,
 ): void {
-  if (!inBounds(x, y, z)) return;
+  if (!inBounds(sx, sy, sz)) return;
   const { voxels, light } = buffers;
-  const startIdx = voxelIndex(x, y, z);
+  const startIdx = voxelIndex(sx, sy, sz);
   const startVal = light[startIdx]! & BLOCKLIGHT_MASK;
   if (startVal === 0) return;
 
@@ -299,37 +382,37 @@ export function removeBlocklight(
   blkAddQ.reset();
 
   light[startIdx] = light[startIdx]! & SKYLIGHT_MASK;
-  if (tracker) markVoxelDirty(tracker, x, y, z);
+  if (tracker) markVoxelDirty(tracker, sx, sy, sz);
   blkRemIdxQ.push(startIdx);
   blkRemValQ.push(startVal);
+
+  const checkNeighbor = (nIdx: number, nx: number, ny: number, nz: number, oldVal: number): void => {
+    const nVal = light[nIdx]! & BLOCKLIGHT_MASK;
+    if (nVal === 0) return;
+    const nEmission = getBlockEmission(voxels[nIdx]! & BLOCK_ID_MASK);
+    if (nVal < oldVal && nEmission === 0) {
+      light[nIdx] = light[nIdx]! & SKYLIGHT_MASK;
+      if (tracker) markVoxelDirty(tracker, nx, ny, nz);
+      blkRemIdxQ.push(nIdx);
+      blkRemValQ.push(nVal);
+    } else if (nVal >= oldVal || nEmission > 0) {
+      blkAddQ.push(nIdx);
+    }
+  };
 
   while (blkRemIdxQ.length > 0) {
     const idx = blkRemIdxQ.shift();
     const oldVal = blkRemValQ.shift();
-    const pos = decodeVoxelIndex(idx);
+    const x = idx & 0x1ff;
+    const z = (idx >>> 9) & 0x1ff;
+    const y = (idx >>> 18) & 0x7f;
 
-    for (let d = 0; d < 6; d++) {
-      const dir = DIRS[d]!;
-      const nx = pos.x + dir[0];
-      const ny = pos.y + dir[1];
-      const nz = pos.z + dir[2];
-      if (!inBounds(nx, ny, nz)) continue;
-
-      const nIdx = voxelIndex(nx, ny, nz);
-      const nVal = light[nIdx]! & BLOCKLIGHT_MASK;
-      if (nVal === 0) continue;
-
-      // Check if neighbor itself is a blocklight emitter
-      const nEmission = getBlockEmission(voxels[nIdx]! & BLOCK_ID_MASK);
-      if (nVal < oldVal && nEmission === 0) {
-        light[nIdx] = light[nIdx]! & SKYLIGHT_MASK;
-        if (tracker) markVoxelDirty(tracker, nx, ny, nz);
-        blkRemIdxQ.push(nIdx);
-        blkRemValQ.push(nVal);
-      } else if (nVal >= oldVal || nEmission > 0) {
-        blkAddQ.push(nIdx);
-      }
-    }
+    if (x < WORLD_X - 1) checkNeighbor(idx + 1, x + 1, y, z, oldVal);
+    if (x > 0) checkNeighbor(idx - 1, x - 1, y, z, oldVal);
+    if (z < WORLD_Z - 1) checkNeighbor(idx + Z_STRIDE, x, y, z + 1, oldVal);
+    if (z > 0) checkNeighbor(idx - Z_STRIDE, x, y, z - 1, oldVal);
+    if (y < WORLD_Y - 1) checkNeighbor(idx + Y_STRIDE, x, y + 1, z, oldVal);
+    if (y > 0) checkNeighbor(idx - Y_STRIDE, x, y - 1, z, oldVal);
   }
 
   propagateBlocklightBFS(buffers, tracker);
@@ -378,19 +461,13 @@ export function setVoxelAndRelight(
   if (newEmission > 0) {
     addBlocklight(buffers, tracker, x, y, z, newEmission);
   } else if (oldOpaque && !newOpaque) {
-    // Allow neighboring blocklights to flow into newly opened voxel
     blkAddQ.reset();
-    for (let d = 0; d < 6; d++) {
-      const dir = DIRS[d]!;
-      const nx = x + dir[0];
-      const ny = y + dir[1];
-      const nz = z + dir[2];
-      if (!inBounds(nx, ny, nz)) continue;
-      const nIdx = voxelIndex(nx, ny, nz);
-      if ((buffers.light[nIdx]! & BLOCKLIGHT_MASK) > 1) {
-        blkAddQ.push(nIdx);
-      }
-    }
+    if (x < WORLD_X - 1 && (buffers.light[idx + 1]! & BLOCKLIGHT_MASK) > 1) blkAddQ.push(idx + 1);
+    if (x > 0 && (buffers.light[idx - 1]! & BLOCKLIGHT_MASK) > 1) blkAddQ.push(idx - 1);
+    if (z < WORLD_Z - 1 && (buffers.light[idx + Z_STRIDE]! & BLOCKLIGHT_MASK) > 1) blkAddQ.push(idx + Z_STRIDE);
+    if (z > 0 && (buffers.light[idx - Z_STRIDE]! & BLOCKLIGHT_MASK) > 1) blkAddQ.push(idx - Z_STRIDE);
+    if (y < WORLD_Y - 1 && (buffers.light[idx + Y_STRIDE]! & BLOCKLIGHT_MASK) > 1) blkAddQ.push(idx + Y_STRIDE);
+    if (y > 0 && (buffers.light[idx - Y_STRIDE]! & BLOCKLIGHT_MASK) > 1) blkAddQ.push(idx - Y_STRIDE);
     propagateBlocklightBFS(buffers, tracker);
   }
 
