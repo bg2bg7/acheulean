@@ -4,43 +4,50 @@
 
 **Acheulean** is a bounded, ironman/permadeath early Stone Age **social predator survival** engine built in strict TypeScript on Bun.
 
-You are not a lone crafting god in an infinite procedurally streamed sandbox. You are one hominid in a small band living inside a fixed `512 × 512 × 128` valley — hunting megafauna together, hoarding or sharing meat around a fragile hearth, reading the posture and eyes of bandmates who have no spoken language, and surviving long enough to pass control to a child or grandchild when you die.
+You are not a lone crafting god in an infinite procedurally streamed sandbox. You are one hominid in a small band living inside a fixed `512 × 512 × 128` valley — hunting megafauna together, hoarding or sharing meat around a fragile hearth, reading the posture and eyes of bandmates who have no spoken language, maintaining perishable windbreaks and lean-to shelters against winter storms, and surviving long enough to pass control to a child or grandchild when you die.
 
 ---
 
 ## Core Design Pillars
 
 ### 1. Pre-Linguistic Communication (Proto-Utterance Tokens)
-Hominids in the Acheulean do not have grammar or spoken language, but they communicate constantly through **composable 2–3 token proto-utterances** (gestures, vocalizations, posture shifts, and pointing) — e.g., `[ALARM, WOLF, NORTH]`, `[RALLY, MAMMOTH]`, `[ACCUSE, BRAM, MEAT]`, `[APPEASE, SELF]`.
+Hominids in the Acheulean do not have grammar or spoken language, but they communicate constantly through **composable 1–3 token proto-utterances** (gestures, vocalizations, posture shifts, and pointing) — e.g., `[ALARM, PREDATOR, NORTH]`, `[RALLY, PREY]`, `[ACCUSE, MEAT]`, `[APPEASE, SELF]`, `[GROOM, SELF]`.
 - Signals propagate strictly within local line-of-sight or hearing radius (zero global knowledge).
 - Utterances carry diegetic visual/posture representations in `RenderSnapshot` so both players and NPCs interpret the same world signals.
 
 ### 2. Reading Feelings & Emotional Concealment
 Humans are social predators — and most humans are bad at hiding how they feel.
 - Every hominid has a true internal social state (`affinity`, `fear`, `debt`, `kinship`) and a **composure** trait (skewed low across the population, with rare high-composure outliers capable of maintaining a "poker face").
-- Observers (players and NPCs alike) perceive diegetic **emotional cues** (warmth, guardedness, hostility, fear, evasive guilt, or masked neutrality) based on target composure vs. observer **perceptiveness** and familiarity.
-- Acute stress (bleeding, being caught near another's cache, confrontation) causes micro-expression tells to leak even through high composure.
+- Observers (players and NPCs alike) perceive diegetic **emotional cues** (`Warm`, `Guarded`, `Hostile`, `Fearful`, `GuiltyEvasive`, or `NeutralMasked`) based on target composure vs. observer **perceptiveness**, proximity, and kinship.
+- Acute stress (bleeding, theft guilt, dietary monotony, confrontation) causes micro-expression tells to leak even through high composure.
 
-### 3. Symmetric Reciprocal Relations & Multiplayer-Ready Architecture
-- There is no special-case "player reputation" separate from NPCs. Every human — AI or player-controlled — occupies a symmetric row and column in the flat `Int8Array` `SocialGraph` (`< 32 KB`).
-- A player's outward attitude rows update from their overt actions and communicative gestures (sharing meat, grooming/appeasing, threatening, stealing, standing alongside in a hunt), enabling true reciprocity and seamless AI/heir handover.
-- Player input routes through `submitAction(playerId, action)` backed by `Map<playerId, entityId>`, keeping the deterministic 20 Hz simulation natively ready for future `1..N` multiplayer.
+### 3. Symmetric Reciprocal Relations, Bonding & Multiplayer-Ready Architecture
+- Every human — AI or player-controlled — occupies a symmetric row and column in the flat `Int8Array` `SocialGraph` (`16 KB`).
+- Overt actions (`share_meat`, `attack`, `communicate`, `build`, `repair`) update both inward and outward rows symmetrically.
+- **Positive Bonding vs. Friction:** Cooperative `HuntSquad` kills, preference/craving-matched food & crafted-tool gifting (`creatorId` provenance), witnessed hearth tending & shelter maintenance, nightly hearth grooming, and bonded pair-foraging forge strong trust graphs that survive winter — while stinginess, hoarding, and cache pilfering fracture bands into collapse.
+- Player input routes through `submitAction(playerId, action)` backed by `Map<playerId, entityId>`, keeping the deterministic 20 Hz simulation natively ready for `1..N` multiplayer.
 
-### 4. Hardcore Physicalized Survival & Organic + Lithic Tech
+### 4. Hardcore Physicalized Crafting & Organic + Lithic Tech
 No abstract inventory grids. No abstract crafting menus.
-- **Physicalized Inventory:** 7 body slots (`Head`, `Torso`, `Legs`, `Feet`, `Back`, `MainHand`, `OffHand`). Hauling a `CarcassQuarter` on `Back` halves sprint speed and blocks two-handed spears; wet hides lose insulation until dried beside a lit hearth.
+- **Physicalized Inventory:** 7 body slots (`Head`, `Torso`, `Legs`, `Feet`, `Back`, `MainHand`, `OffHand`). Hauling a `CarcassQuarter` on `Back` halves sprint speed and blocks two-handed spears; wet hides lose up to 85% of their insulation until dried beside a lit hearth.
 - **Beyond Stone:** Stone bifaces and flakes are simply what survived for archaeologists. Acheulean technology is overwhelmingly organic and perishable — **wood, bark, bone, antler, sinew, raw/cured hide, plant fiber cordage, pine resin/pitch, and fire-hardening**.
-- **In-Hand & In-World Crafting:** Craft directly by combining `MainHand` + `OffHand` (knapping a `FlintCore` with a `Hammerstone` or `AntlerBillet` to shed `FlintFlake`s and shape an `AcheuleanBiface`; twisting `PlantFiber` into `Cordage`; hafting with `Sinew` and heated `Pitch`) or through multi-tick world-voxel processes (fire-hardening a `WoodShaft` in a lit `HearthLit`, soaking `RawHide` in `Water`, scraping and curing hides on a `DryingRack`).
+- **In-Hand & In-World Crafting:** Combine `MainHand` + `OffHand` (knapping a `FlintCore` with a `Hammerstone` or `AntlerBillet` into an `AcheuleanBiface` + `FlintFlake`; twisting `PlantFiber` into `Cordage`; weaving `WovenBasket` / `GrassCape`; stitching `FurTunic` / `HideHood` / `HideLeggings` / `LeatherWraps` with a `BoneAwl`; making `Torch` / `DiggingStick`; Qesem Cave skin-wrapped `MarrowBone` caching) or run multi-tick world-voxel processes (`HearthLit`, `EarthOven`, `DryingRack`, `StoneAnvil`, `Water`, `WildHive`), plus full `CarcassQuarter` breakdown and `firecraft`-gated hearth relighting.
 
 ### 5. Food Variety, Opaque Nutrition & Psychological Reward
-- **Acheulean Diet & Physical Prep:** Tubers (ember-roasted or earth-oven pit-roasted), lean meat & marrow bones (Qesem Cave skin-wrapped caching & anvil/hammerstone cracking), wild nuts, smoked fish, shellfish, roasted tortoises, insects, wild honeycomb (smoked from hives with a torch), and seasonal fermented fruit.
-- **Opaque Physiology:** Hidden internal energy, fat, protein, lipid, micronutrient, and gut/toxin pools (including **rabbit starvation**) are never shown as raw HUD bars — surfaced only through diegetic somatic symptoms and bodily cravings.
-- **Decoupled Psychological Variety:** A rolling 12-meal sensory-input history tracks novelty vs. monotony independently of nutrition. Monotony spikes stress (eroding composure and driving AI hominids to forage further afield), changing preparation methods restores novelty, supernormal treats (wild honey, fermented fruit) deliver immediate hedonic relief even when nutritionally poor, and eating around a lit hearth with trusted bandmates amplifies morale and warmth.
+- **Acheulean Diet & Physical Prep:** Tubers (ember-roasted or earth-oven pit-roasted), lean meat & marrow bones (skin-wrapped caching & anvil/hammerstone cracking), wild nuts, smoked fish, shellfish, roasted tortoises, insects, wild honeycomb (smoked from hives with a torch), and seasonal fermented fruit.
+- **Opaque Physiology:** Hidden internal energy, fat, protein, lipid, micronutrient, and gut/toxin pools (including **rabbit starvation**) are never shown as raw HUD bars — surfaced only through diegetic somatic symptoms (`GnawingHunger`, `Lethargic`, `Shivering`, `Cramping`, `SlowClotting`, `Nauseous`, `RabbitStarvation`, `Robust`) and vague bodily cravings.
+- **Decoupled Psychological Variety:** A rolling 12-meal sensory-input history tracks novelty vs. monotony independently of nutrition. Monotony spikes stress (eroding composure and driving AI hominids to forage further afield), changing preparation methods restores novelty, personal `FoodFamily` preferences and supernormal treats (`WildHoneycomb`, `FermentedFruit`) deliver immediate hedonic relief even when nutritionally poor, and eating around a lit hearth with trusted bandmates amplifies morale (`1.4×`).
 
-### 6. Bounded Valley, Hard Architectural Split
+### 6. Micro-Climate, Comfort & Limited Paleolithic Construction
+- **Deterministic Weather & Micro-Climate:** 5-state seasonal weather (`Clear`, `Overcast`, `Rain`, `Snow`, `Storm`). Existing RAM buffers drive O(1) **shade & Summer solar heat stress** (`skylight === 15`), **5-voxel upwind windbreaks** (cutting wind chill on actors and halving hearth fuel burn), **rain & water-wading wetness** (soaking hides and burning unroofed hearths `2.5×` faster), and **comfort/bedding** (accelerating overnight stress relief and natural health recovery).
+- **Strictly Paleolithic Landscaping & Building:** Soft-earth excavation (`Dirt`, `Grass`, `Sand`, `Clay`, `Snow` — never solid `Stone` bedrock) and grounded low-tech structures (`DryStoneWall` capped at 2 high, supported `LeanToCanopy`, `ThornBarrier`, `LogCrossing` over `Water`, and `Bedding`).
+- **Weathering & Communal Maintenance:** All built structures erode with time, rain, and storms — collapsing back to `AIR` (dirtying chunks & restoring skylight) at `0` integrity unless repaired by band members.
+
+### 7. Autonomous Survival Loops, Bounded Valley & Hard Split
+- **Autonomous, Not Effortless:** NPCs have practice-improved skills (`knapping`, `foraging`, `hunting`, `foodPrep`, `firecraft`), personality traits (`generosity`, `boldness`, `sociability`), and seasonal resource scarcity. Cooperative bands keep fire lit, build/repair camp shelter, hunt in squads, preserve food, and survive Winter; fractious bands let their fire die, pilfer caches, and collapse.
 - **Fixed World:** `512 × 512 × 128` (`33,554,432` voxels) in two flat contiguous `TypedArray`s (`67.1 MB` voxels, `33.5 MB` lighting). No chunk streaming, no entity hibernation, no origin shifting.
-- **Headless Simulation (`src/sim/`):** Fixed 20 Hz tick, seeded `Xoshiro128**` PRNG, swept AABB physics (`Y -> X -> Z`), 3D DDA raycasting, bounded 3D voxel A*, BFS skylight/blocklight, fauna ecology, `HuntSquad` tactical flanking, and social/gossip/raid AI. **Zero graphics imports.**
-- **Dumb Renderer Contract (`src/render/`):** Subscribes to dirty `16 × 16 × 16` chunk queues, builds face-culled meshes with 2-bit baked vertex AO (`2 × u32` per vertex), and consumes read-only `RenderSnapshot`s containing 8-part modular voxel rig instances and 16-bit diegetic condition tints.
+- **Headless Simulation (`src/sim/`):** Fixed 20 Hz tick (`~0.27 ms/tick` with 60 active actors), seeded `Xoshiro128**` PRNG, swept AABB physics (`Y -> X -> Z`), 3D DDA raycasting, bounded 3D voxel A*, BFS skylight/blocklight. **Zero graphics imports.**
+- **Dumb Renderer Contract (`src/render/`):** Subscribes to dirty `16 × 16 × 16` chunk queues, builds face-culled meshes with 2-bit baked vertex AO (`2 × u32` per vertex), and consumes read-only `RenderSnapshot`s containing 8-part modular voxel rig instances, 16-bit diegetic condition tints, proto-utterances, perceived emotion cues, somatic/hedonic state, and micro-climate cues.
 
 ---
 
@@ -51,21 +58,21 @@ assets/                      # README & diegetic visual assets
 src/
 ├── index.ts                 # Public engine exports
 ├── sim/                     # Headless deterministic simulation (zero graphics imports)
-│   ├── blocks.ts            # BlockId registry (terrain, hearth, earth oven, stone anvil, hive)
-│   ├── clock.ts             # 20 Hz clock, day/night, 4 seasons, ambient temp, 2D wind
+│   ├── blocks.ts            # BlockId registry (terrain, stations, Paleolithic structures)
+│   ├── clock.ts             # 20 Hz clock, day/night, 4 seasons, 5-state weather, temp, 2D wind
 │   ├── commands.ts          # Typed Action union & multiplayer-ready command routing
 │   ├── prng.ts              # Seeded Xoshiro128** PRNG
 │   ├── simulation.ts        # Top-level 20 Hz orchestrator
-│   ├── world/               # WorldBuffers, ChunkTracker, BFS lighting, overlays, worldgen
+│   ├── world/               # WorldBuffers, ChunkTracker, BFS lighting, overlays, microclimate, construction, resources, worldgen
 │   ├── physics/             # Swept AABB (Y->X->Z), 3D DDA raycast, bounded 3D A*
 │   ├── items/               # 7-slot physical inventory, organic + lithic items, food profiles, physical crafting
-│   ├── entities/            # SoA entity pools, opaque nutrition, psychological variety, survival, combat, lineage
+│   ├── entities/            # SoA entity pools, traits/skills, opaque nutrition, psychological variety, survival, combat, lineage
 │   ├── fauna/               # Wind/vision sensory cones, predators, HuntSquad blackboard
-│   ├── social/              # SocialGraph, proto-utterance tokens, emotion/composure, memory, gossip, raids
-│   └── ai/                  # Hominid utility AI
+│   ├── social/              # SocialGraph & metrics, bonding, proto-utterances, emotion/composure, memory, gossip, raids
+│   └── ai/                  # Closed-loop autonomous hominid utility AI
 ├── render/                  # Read-only mesher, worker batching, 8-part rigs, RenderSnapshot
-└── cli/                     # Headless CLI valley runner
-tests/                       # All 17 architectural invariants + social/crafting/nutrition/determinism suites
+└── cli/                     # Headless valley runner (`sim`) & multi-seed winter soak analyzer (`soak`)
+tests/                       # 41 tests across 14 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate)
 ```
 
 ---
@@ -78,7 +85,7 @@ Requires [Bun](https://bun.sh/) (`>= 1.2`).
 # Install dev dependencies (TypeScript & Bun types)
 bun install
 
-# Run all headless invariant & simulation tests
+# Run all 41 headless invariant & simulation tests
 bun test
 
 # Strict TypeScript typecheck
@@ -86,13 +93,16 @@ bun run typecheck
 
 # Step a seeded 512x512x128 valley simulation from the CLI
 bun run sim 42 200
+
+# Run a 16-seed Spring->Winter autonomous soak & compare surviving vs. collapsing social graphs
+bun run soak 16
 ```
 
 ---
 
 ## Architecture & Verification
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the memory layout, chunk dirtying rules, vertex packing, and the 17 headless `bun test` invariants that gate engine correctness.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the memory layout, chunk dirtying rules, vertex packing, micro-climate/construction rules, and the headless `bun test` invariants that gate engine correctness.
 
 ## License
 
