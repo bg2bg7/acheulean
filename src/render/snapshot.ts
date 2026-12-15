@@ -1,3 +1,5 @@
+import { evaluateSomaticReport, type DiegeticSomaticReport } from "../sim/entities/nutrition.ts";
+import { getHedonicState, type HedonicState } from "../sim/entities/psychology.ts";
 import type { Simulation } from "../sim/simulation.ts";
 import type { ProtoUtterance } from "../sim/social/communication.ts";
 import { readNearbyEmotions, type EmotionReading } from "../sim/social/emotions.ts";
@@ -22,6 +24,10 @@ export interface RenderSnapshot {
   readonly activeUtterances: ReadonlyArray<Readonly<ProtoUtterance>>;
   /** Diegetic emotional posture/gaze cues perceived by the viewer (respecting composure & LOS) */
   readonly perceivedEmotions: ReadonlyArray<EmotionReading>;
+  /** Strictly diegetic somatic symptoms & vague cravings (ZERO raw nutrient numbers exposed) */
+  readonly viewerSomatic: DiegeticSomaticReport | null;
+  /** Strictly diegetic hedonic/monotony mood state (decoupled from nutrition) */
+  readonly viewerHedonic: HedonicState | null;
 }
 
 /**
@@ -42,6 +48,8 @@ export function extractRenderSnapshot(sim: Simulation, viewerPlayerId = "local")
     sim.pool.controlledEntities.get(viewerPlayerId) ??
     (viewerPlayerId === "local" ? sim.pool.playerEntityId : 0);
 
+  const viewer = viewerEntityId > 0 ? sim.pool.records.get(viewerEntityId) : undefined;
+
   const perceivedEmotions = viewerEntityId > 0
     ? readNearbyEmotions(sim.buffers, sim.pool, sim.social, viewerEntityId, sim.clock.tick)
     : [];
@@ -51,6 +59,14 @@ export function extractRenderSnapshot(sim: Simulation, viewerPlayerId = "local")
         (u) => u.speakerId === viewerEntityId || u.perceivedBy.includes(viewerEntityId),
       )
     : sim.comms.activeUtterances;
+
+  const viewerSomatic = viewer && viewer.alive
+    ? evaluateSomaticReport(viewer.nutrition, sim.pool.bodyTempC[viewer.id]!)
+    : null;
+
+  const viewerHedonic = viewer && viewer.alive
+    ? getHedonicState(viewer.foodPsych)
+    : null;
 
   return {
     tick: sim.clock.tick,
@@ -65,5 +81,7 @@ export function extractRenderSnapshot(sim: Simulation, viewerPlayerId = "local")
     bloodDecals: Array.from(sim.overlays.bloodDecals.values()),
     activeUtterances,
     perceivedEmotions,
+    viewerSomatic,
+    viewerHedonic,
   };
 }

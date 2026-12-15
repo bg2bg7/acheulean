@@ -41,6 +41,13 @@ export const enum CraftProcessKind {
   RoastMeat = 2,
   SoakHide = 3,
   CureHideOnRack = 4,
+  EmberRoastTuber = 5,
+  PitRoastTuber = 6,
+  SmokeMeat = 7,
+  SmokeFish = 8,
+  CrackMarrowOnAnvil = 9,
+  CrackNutsOnAnvil = 10,
+  SmokeWildHive = 11,
 }
 
 export interface WorldCraftProcess {

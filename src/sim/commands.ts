@@ -9,6 +9,7 @@ export type PlayerAction =
   | { readonly type: "communicate"; readonly tokens: readonly CommToken[]; readonly subjectEntityId?: number }
   | { readonly type: "craft_hands" }
   | { readonly type: "craft_world"; readonly targetX: number; readonly targetY: number; readonly targetZ: number }
+  | { readonly type: "eat"; readonly slot?: EquipSlot }
   | { readonly type: "take_from_storage"; readonly storageVoxelIndex: number; readonly itemId: number }
   | { readonly type: "inspect_storage"; readonly storageVoxelIndex: number }
   | { readonly type: "tend_hearth"; readonly hearthVoxelIndex: number; readonly fuelTicks: number }

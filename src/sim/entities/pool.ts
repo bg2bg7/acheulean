@@ -1,5 +1,7 @@
 import { createPhysicalInventory, type PhysicalInventory } from "../items/inventory.ts";
 import type { PhysicsBody } from "../physics/aabb.ts";
+import { createNutritionState, type NutritionState } from "./nutrition.ts";
+import { createFoodPsychologyState, type FoodPsychologyState } from "./psychology.ts";
 
 export const MAX_ENTITIES = 256;
 export const MAX_HUMANS = 64;
@@ -83,6 +85,10 @@ export interface ActorRecord {
   recentGuiltTick: number;
   /** Owning player ID if human-controlled ("local" for single-player, null for AI) */
   playerId: string | null;
+  /** Hidden opaque physiological nutrition state */
+  nutrition: NutritionState;
+  /** Decoupled psychological variety-reward & hedonic state */
+  foodPsych: FoodPsychologyState;
 }
 
 /**
@@ -243,6 +249,8 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
     stress: 0,
     recentGuiltTick: -1,
     playerId,
+    nutrition: createNutritionState(),
+    foodPsych: createFoodPsychologyState(),
   };
 
   if (opts.parentIds) {

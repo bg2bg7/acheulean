@@ -21,6 +21,9 @@ export const enum BlockId {
   BerryBush = 15,
   Snow = 16,
   Clay = 17,
+  EarthOven = 18,
+  StoneAnvil = 19,
+  WildHive = 20,
 }
 
 export interface BlockDefinition {
@@ -64,6 +67,9 @@ const BLOCK_TABLE: readonly BlockDefinition[] = [
   { id: BlockId.BerryBush, name: "berry_bush", solid: false, opaque: false, fluid: false, lightEmission: 0, textureId: 15, movementCost: 1.5 },
   { id: BlockId.Snow, name: "snow", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 16, movementCost: 1.3 },
   { id: BlockId.Clay, name: "clay", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 17, movementCost: 1.1 },
+  { id: BlockId.EarthOven, name: "earth_oven", solid: true, opaque: true, fluid: false, lightEmission: 6, textureId: 18, movementCost: 1.0 },
+  { id: BlockId.StoneAnvil, name: "stone_anvil", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 19, movementCost: 1.0 },
+  { id: BlockId.WildHive, name: "wild_hive", solid: true, opaque: true, fluid: false, lightEmission: 0, textureId: 20, movementCost: 1.0 },
 ];
 
 export function getBlockDef(id: number): BlockDefinition {

@@ -102,16 +102,48 @@ export function performTwoHandCraft(
     return { ok: true, action: "weave_basket", primaryResult: basket, byproduct: null };
   }
 
+  // 7. Qesem Cave marrow caching: MarrowBone + RawHide -> WrappedMarrowBone (slows spoilage 10x)
+  if (
+    (main.typeId === ItemTypeId.MarrowBone && off.typeId === ItemTypeId.RawHide) ||
+    (main.typeId === ItemTypeId.RawHide && off.typeId === ItemTypeId.MarrowBone)
+  ) {
+    const bone = main.typeId === ItemTypeId.MarrowBone ? main : off;
+    const wrapped = allocator.create(ItemTypeId.WrappedMarrowBone, crafterId, crafterId, bone.durability);
+    inv.slots[EquipSlot.MainHand] = wrapped;
+    inv.slots[EquipSlot.OffHand] = null;
+    return { ok: true, action: "wrap_marrow_bone", primaryResult: wrapped, byproduct: null };
+  }
+
+  // 8. Hammerstone cracking: Hammerstone (MainHand) + MarrowBone/WrappedMarrowBone (OffHand) -> CrackedMarrow
+  if (
+    main.typeId === ItemTypeId.Hammerstone &&
+    (off.typeId === ItemTypeId.MarrowBone || off.typeId === ItemTypeId.WrappedMarrowBone)
+  ) {
+    const marrow = allocator.create(ItemTypeId.CrackedMarrow, crafterId, crafterId, off.durability);
+    main.durability = Math.max(1, main.durability - 4);
+    inv.slots[EquipSlot.OffHand] = marrow;
+    return { ok: true, action: "crack_marrow", primaryResult: marrow, byproduct: null };
+  }
+
+  // 9. Hammerstone cracking: Hammerstone (MainHand) + WildNuts (OffHand) -> CrackedNuts
+  if (main.typeId === ItemTypeId.Hammerstone && off.typeId === ItemTypeId.WildNuts) {
+    const nuts = allocator.create(ItemTypeId.CrackedNuts, crafterId, crafterId, off.durability);
+    main.durability = Math.max(1, main.durability - 2);
+    inv.slots[EquipSlot.OffHand] = nuts;
+    return { ok: true, action: "crack_nuts", primaryResult: nuts, byproduct: null };
+  }
+
   return { ok: false, action: "none", primaryResult: null, byproduct: null, reason: "no_physical_interaction" };
 }
 
 /**
- * Initiates a multi-tick in-world physical crafting process on a target voxel:
- * - HearthLit + WoodShaft -> FireHardenedSpear (60 ticks)
- * - HearthLit + PineResin -> PitchAdhesive (40 ticks)
- * - HearthLit + RawMeat -> CookedMeat (50 ticks)
- * - Water + RawHide -> SoakedHide (80 ticks)
- * - DryingRack + SoakedHide -> CuredHide (40 ticks)
+ * Initiates a multi-tick in-world physical crafting / food-prep process on a target voxel:
+ * - HearthLit + WoodShaft / PineResin / RawMeat / RawTuber / RawFish
+ * - EarthOven + RawTuber (pit-roasting)
+ * - DryingRack + SoakedHide / RawMeat / RawFish (curing & smoking)
+ * - StoneAnvil + MarrowBone / WrappedMarrowBone / WildNuts
+ * - WildHive + Torch (smoking bees to harvest WildHoneycomb)
+ * - Water + RawHide (soaking)
  */
 export function startWorldCraftProcess(
   buffers: Readonly<WorldBuffers>,
@@ -140,6 +172,7 @@ export function startWorldCraftProcess(
 
   let kind: CraftProcessKind | null = null;
   let durationTicks = 0;
+  let consumeInput = true;
 
   if (blockId === BlockId.HearthLit) {
     if (held.typeId === ItemTypeId.WoodShaft) {
@@ -151,20 +184,53 @@ export function startWorldCraftProcess(
     } else if (held.typeId === ItemTypeId.RawMeat) {
       kind = CraftProcessKind.RoastMeat;
       durationTicks = 50;
+    } else if (held.typeId === ItemTypeId.RawTuber) {
+      kind = CraftProcessKind.EmberRoastTuber;
+      durationTicks = 40;
+    } else if (held.typeId === ItemTypeId.RawFish) {
+      kind = CraftProcessKind.SmokeFish;
+      durationTicks = 45;
+    }
+  } else if (blockId === BlockId.EarthOven) {
+    if (held.typeId === ItemTypeId.RawTuber) {
+      kind = CraftProcessKind.PitRoastTuber;
+      durationTicks = 80;
     }
   } else if (blockId === BlockId.Water && held.typeId === ItemTypeId.RawHide) {
     kind = CraftProcessKind.SoakHide;
     durationTicks = 80;
-  } else if (blockId === BlockId.DryingRack && held.typeId === ItemTypeId.SoakedHide) {
-    kind = CraftProcessKind.CureHideOnRack;
-    durationTicks = 40;
+  } else if (blockId === BlockId.DryingRack) {
+    if (held.typeId === ItemTypeId.SoakedHide) {
+      kind = CraftProcessKind.CureHideOnRack;
+      durationTicks = 40;
+    } else if (held.typeId === ItemTypeId.RawMeat) {
+      kind = CraftProcessKind.SmokeMeat;
+      durationTicks = 90;
+    } else if (held.typeId === ItemTypeId.RawFish) {
+      kind = CraftProcessKind.SmokeFish;
+      durationTicks = 70;
+    }
+  } else if (blockId === BlockId.StoneAnvil) {
+    if (held.typeId === ItemTypeId.MarrowBone || held.typeId === ItemTypeId.WrappedMarrowBone) {
+      kind = CraftProcessKind.CrackMarrowOnAnvil;
+      durationTicks = 10;
+    } else if (held.typeId === ItemTypeId.WildNuts) {
+      kind = CraftProcessKind.CrackNutsOnAnvil;
+      durationTicks = 10;
+    }
+  } else if (blockId === BlockId.WildHive && held.typeId === ItemTypeId.Torch) {
+    kind = CraftProcessKind.SmokeWildHive;
+    durationTicks = 20;
+    consumeInput = false; // Torch stays in hand while smoking the hive
   }
 
   if (kind === null) {
     return { ok: false, process: null, reason: "incompatible_voxel_or_item" };
   }
 
-  inv.slots[slotToUse] = null;
+  if (consumeInput) {
+    inv.slots[slotToUse] = null;
+  }
   const proc: WorldCraftProcess = {
     x,
     y,
@@ -180,7 +246,7 @@ export function startWorldCraftProcess(
   return { ok: true, process: proc };
 }
 
-/** Advances all active in-world craft processes and materializes finished organic/lithic items. */
+/** Advances all active in-world craft processes and materializes finished organic/lithic/food items. */
 export function stepWorldCraftProcesses(
   overlays: WorldOverlays,
   allocator: ItemIdAllocator,
@@ -193,6 +259,7 @@ export function stepWorldCraftProcesses(
 
     let outType = ItemTypeId.None;
     let outWetness = 0;
+    let outDurability = 255;
     switch (proc.kind) {
       case CraftProcessKind.FireHardenSpear:
         outType = ItemTypeId.FireHardenedSpear;
@@ -202,6 +269,29 @@ export function stepWorldCraftProcesses(
         break;
       case CraftProcessKind.RoastMeat:
         outType = ItemTypeId.CookedMeat;
+        break;
+      case CraftProcessKind.EmberRoastTuber:
+        outType = ItemTypeId.EmberRoastedTuber;
+        break;
+      case CraftProcessKind.PitRoastTuber:
+        outType = ItemTypeId.PitRoastedTuber;
+        break;
+      case CraftProcessKind.SmokeMeat:
+        outType = ItemTypeId.SmokedMeat;
+        break;
+      case CraftProcessKind.SmokeFish:
+        outType = ItemTypeId.SmokedFish;
+        break;
+      case CraftProcessKind.CrackMarrowOnAnvil:
+        outType = ItemTypeId.CrackedMarrow;
+        outDurability = proc.inputItem.durability;
+        break;
+      case CraftProcessKind.CrackNutsOnAnvil:
+        outType = ItemTypeId.CrackedNuts;
+        outDurability = proc.inputItem.durability;
+        break;
+      case CraftProcessKind.SmokeWildHive:
+        outType = ItemTypeId.WildHoneycomb;
         break;
       case CraftProcessKind.SoakHide:
         outType = ItemTypeId.SoakedHide;
@@ -213,7 +303,7 @@ export function stepWorldCraftProcesses(
         break;
     }
 
-    proc.completedItem = allocator.create(outType, proc.ownerId, proc.ownerId, 255, outWetness);
+    proc.completedItem = allocator.create(outType, proc.ownerId, proc.ownerId, outDurability, outWetness);
     completedCount++;
   }
   return completedCount;

@@ -11,6 +11,7 @@ import {
   killActorAndHandleLineage,
   type LineageTransferResult,
 } from "./entities/lineage.ts";
+import { ingestFood } from "./entities/nutrition.ts";
 import {
   ControllerKind,
   Faction,
@@ -21,6 +22,10 @@ import {
   writePhysicsBody,
   type EntityPool,
 } from "./entities/pool.ts";
+import {
+  recordSensoryConsumption,
+  type MealPsychologicalOutcome,
+} from "./entities/psychology.ts";
 import { stepSurvival } from "./entities/survival.ts";
 import { stepFaunaEcology } from "./fauna/ecology.ts";
 import {
@@ -33,6 +38,7 @@ import {
   startWorldCraftProcess,
   stepWorldCraftProcesses,
 } from "./items/crafting.ts";
+import { isEdibleFood } from "./items/food.ts";
 import { equipItem, getSprintSpeedMultiplier, unequipItem } from "./items/inventory.ts";
 import { EquipSlot, ItemIdAllocator, ItemTypeId } from "./items/types.ts";
 import { stepSweptAABB } from "./physics/aabb.ts";
@@ -50,7 +56,14 @@ import {
 } from "./social/communication.ts";
 import { rollHumanComposure } from "./social/emotions.ts";
 import { stepHearthGossip } from "./social/gossip.ts";
-import { adjustAffinity, createSocialGraph, setKinship, type SocialGraph } from "./social/graph.ts";
+import {
+  adjustAffinity,
+  createSocialGraph,
+  getAffinity,
+  getKinship,
+  setKinship,
+  type SocialGraph,
+} from "./social/graph.ts";
 import {
   SalientEventKind,
   checkVisualStolenItemDetection,
@@ -287,6 +300,76 @@ export class Simulation {
     }
   }
 
+  /**
+   * Consumes an edible item held in `slot` (or MainHand/OffHand by default).
+   * Feeds both the hidden opaque nutrition engine and the decoupled psychological variety system,
+   * applying a 1.4x social-feasting bonus when eating near a lit hearth with a trusted bandmate.
+   */
+  consumeHeldFood(actorId: number, slot?: EquipSlot): MealPsychologicalOutcome | null {
+    const actor = this.pool.records.get(actorId);
+    if (!actor || !actor.alive) return null;
+
+    const candidateSlots: EquipSlot[] = slot !== undefined
+      ? [slot]
+      : [EquipSlot.MainHand, EquipSlot.OffHand];
+
+    let chosenSlot: EquipSlot | null = null;
+    for (const s of candidateSlots) {
+      const it = actor.inventory.slots[s];
+      if (it && isEdibleFood(it.typeId)) {
+        chosenSlot = s;
+        break;
+      }
+    }
+    if (chosenSlot === null) return null;
+
+    const item = actor.inventory.slots[chosenSlot]!;
+    if (!ingestFood(actor.nutrition, item)) return null;
+
+    // Check hearth social feasting (within 6 voxels of a lit hearth + >=1 trusted peer nearby)
+    const ax = this.pool.x[actorId]!;
+    const ay = this.pool.y[actorId]!;
+    const az = this.pool.z[actorId]!;
+    let nearLitHearth = false;
+    for (const h of this.overlays.hearths.values()) {
+      if (!h.lit) continue;
+      if ((ax - h.x) ** 2 + (ay - h.y) ** 2 + (az - h.z) ** 2 <= 36) {
+        nearLitHearth = true;
+        break;
+      }
+    }
+
+    const trustedCompanions: number[] = [];
+    if (nearLitHearth && actor.humanIndex >= 0) {
+      for (const peer of this.pool.records.values()) {
+        if (!peer.alive || peer.id === actorId || peer.species !== Species.Human || peer.humanIndex < 0) continue;
+        const distSq = (this.pool.x[peer.id]! - ax) ** 2 + (this.pool.z[peer.id]! - az) ** 2;
+        if (distSq > 36) continue;
+        const trust = getAffinity(this.social, actor.humanIndex, peer.humanIndex) +
+          getKinship(this.social, actor.humanIndex, peer.humanIndex);
+        if (trust >= 10) {
+          trustedCompanions.push(peer.humanIndex);
+        }
+      }
+    }
+
+    const socialFeast = nearLitHearth && trustedCompanions.length > 0;
+    const outcome = recordSensoryConsumption(actor.foodPsych, item.typeId, this.clock.tick, socialFeast);
+
+    this.pool.morale[actorId] = Math.max(0, Math.min(100, this.pool.morale[actorId]! + outcome.moraleDelta));
+    actor.stress = Math.max(0, Math.min(100, actor.stress + outcome.stressDelta));
+
+    if (socialFeast && actor.humanIndex >= 0) {
+      for (const peerIdx of trustedCompanions) {
+        adjustAffinity(this.social, actor.humanIndex, peerIdx, 3);
+        adjustAffinity(this.social, peerIdx, actor.humanIndex, 3);
+      }
+    }
+
+    actor.inventory.slots[chosenSlot] = null;
+    return outcome;
+  }
+
   private processActionQueue(): void {
     while (this.actionQueue.length > 0) {
       const env = this.actionQueue.shift()!;
@@ -377,6 +460,10 @@ export class Simulation {
             act.targetZ,
             this.clock.tick,
           );
+          break;
+        }
+        case "eat": {
+          this.consumeHeldFood(pid, act.slot);
           break;
         }
         case "take_from_storage": {

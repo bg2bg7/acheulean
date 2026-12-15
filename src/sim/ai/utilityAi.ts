@@ -67,6 +67,23 @@ export function stepHominidUtilityAi(
         pool.vx[id] = 0;
         pool.vz[id] = 0;
       }
+    } else if (!night && actor.foodPsych.monotony >= 60) {
+      // Chronic monotony pushes AI hominids to range further from camp seeking novel foods
+      actor.state = ActorState.Forage;
+      const angle = (actor.id * 2.39996) % (Math.PI * 2); // Deterministic golden-angle heading
+      const targetX = campCenter.x + Math.cos(angle) * 42;
+      const targetZ = campCenter.z + Math.sin(angle) * 42;
+      const dx = targetX - pool.x[id]!;
+      const dz = targetZ - pool.z[id]!;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 2.0) {
+        pool.vx[id] = (dx / dist) * speed;
+        pool.vz[id] = (dz / dist) * speed;
+        pool.yaw[id] = Math.atan2(dz, dx);
+      } else {
+        pool.vx[id] = 0;
+        pool.vz[id] = 0;
+      }
     } else {
       actor.state = ActorState.Idle;
       const dx = campCenter.x - pool.x[id]!;
