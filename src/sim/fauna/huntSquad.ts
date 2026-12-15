@@ -125,8 +125,10 @@ export function stepHuntSquads(
         member.role === HuntRole.Flanker ? 5.5 :
         targetFacingHunter ? 4.0 : 2.6;
 
-      // Lead fleeing prey so Flankers/Engagers cut off escape vectors rather than trailing single-file
-      const leadSec = member.role === HuntRole.Driver ? 0.3 : 1.4;
+      // Lead fleeing prey so Flankers/Engagers cut off escape vectors; encircle charging prey directly
+      const leadSec =
+        target.state === ActorState.Combat ? 0 :
+        member.role === HuntRole.Driver ? 0.3 : 1.4;
       const goalX = tx + tvx * leadSec + Math.cos(member.assignedAngle) * desiredRadius;
       const goalZ = tz + tvz * leadSec + Math.sin(member.assignedAngle) * desiredRadius;
       const gx = goalX - hx;

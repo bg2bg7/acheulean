@@ -182,3 +182,109 @@ export function applyStructureMaintenanceGratitude(
   }
   return witnesses;
 }
+
+export const INJURY_CARE_MIN_FEELING = 5;
+
+export interface WoundCareResult {
+  readonly tended: boolean;
+  readonly refusedReason?: "invalid" | "not_injured" | "too_far" | "cold_social_feeling";
+  readonly bleedReduced: number;
+  readonly healthRestored: number;
+  readonly affinityGain: number;
+}
+
+export function isActorInjured(pool: Readonly<EntityPool>, entityId: number): boolean {
+  const rec = pool.records.get(entityId);
+  if (!rec || !rec.alive) return false;
+  return pool.bleedRate[entityId]! > 0.05 || pool.health[entityId]! < pool.maxHealth[entityId]! * 0.85;
+}
+
+/**
+ * Tends an injured or bleeding bandmate: binds wounds (reduces bleedRate), stabilizes health,
+ * relieves acute stress, and forges strong reciprocal bonding & debt.
+ * For AI caregivers (bypassSocialGate = false), care is strictly gated by social feeling
+ * (affinity + kinship >= INJURY_CARE_MIN_FEELING), and care quality scales with warmth/kinship.
+ */
+export function tendInjuredActor(
+  pool: EntityPool,
+  graph: SocialGraph,
+  caregiverId: number,
+  patientId: number,
+  bypassSocialGate = false,
+): WoundCareResult {
+  const caregiver = pool.records.get(caregiverId);
+  const patient = pool.records.get(patientId);
+  if (!caregiver || !patient || !caregiver.alive || !patient.alive || caregiverId === patientId) {
+    return { tended: false, refusedReason: "invalid", bleedReduced: 0, healthRestored: 0, affinityGain: 0 };
+  }
+  if (!isActorInjured(pool, patientId)) {
+    return { tended: false, refusedReason: "not_injured", bleedReduced: 0, healthRestored: 0, affinityGain: 0 };
+  }
+
+  const dist = Math.hypot(pool.x[patientId]! - pool.x[caregiverId]!, pool.z[patientId]! - pool.z[caregiverId]!);
+  if (dist > 5.0) {
+    return { tended: false, refusedReason: "too_far", bleedReduced: 0, healthRestored: 0, affinityGain: 0 };
+  }
+
+  let feeling = 20;
+  if (caregiver.humanIndex >= 0 && patient.humanIndex >= 0) {
+    feeling =
+      getAffinity(graph, caregiver.humanIndex, patient.humanIndex) +
+      getKinship(graph, caregiver.humanIndex, patient.humanIndex);
+    if (!bypassSocialGate && feeling < INJURY_CARE_MIN_FEELING) {
+      return { tended: false, refusedReason: "cold_social_feeling", bleedReduced: 0, healthRestored: 0, affinityGain: 0 };
+    }
+  }
+
+  const careQuality = Math.min(2.0, 0.75 + Math.max(0, feeling) / 80 + caregiver.skills.foodPrep / 150);
+  const bleedBefore = pool.bleedRate[patientId]!;
+  const bleedReduced = Math.min(bleedBefore, 0.9 * careQuality);
+  pool.bleedRate[patientId] = Math.max(0, bleedBefore - bleedReduced);
+
+  const hpBefore = pool.health[patientId]!;
+  const maxHp = pool.maxHealth[patientId]!;
+  const healthRestored = Math.min(maxHp - hpBefore, 5.0 * careQuality);
+  pool.health[patientId] = hpBefore + healthRestored;
+
+  patient.stress = Math.max(0, patient.stress - 12);
+  pool.morale[patientId] = Math.min(100, pool.morale[patientId]! + 8);
+
+  const affinityGain = Math.round(10 + careQuality * 3);
+  if (caregiver.humanIndex >= 0 && patient.humanIndex >= 0) {
+    adjustAffinity(graph, patient.humanIndex, caregiver.humanIndex, affinityGain);
+    adjustAffinity(graph, caregiver.humanIndex, patient.humanIndex, 6);
+    adjustDebt(graph, patient.humanIndex, caregiver.humanIndex, 12);
+  }
+  caregiver.laborContribution += 5;
+
+  return { tended: true, bleedReduced, healthRestored, affinityGain };
+}
+
+/**
+ * Cooperative camp defense bonding: fighting off a predator or raider together
+ * forges strong mutual affinity among participating defenders.
+ */
+export function applyDefenseBonding(
+  pool: Readonly<EntityPool>,
+  graph: SocialGraph,
+  defenderIds: readonly number[],
+): number {
+  const livingIndices: number[] = [];
+  for (const id of defenderIds) {
+    const a = pool.records.get(id);
+    if (a && a.alive && a.humanIndex >= 0) {
+      livingIndices.push(a.humanIndex);
+      a.laborContribution += 6;
+    }
+  }
+  let pairsBonded = 0;
+  for (let i = 0; i < livingIndices.length; i++) {
+    for (let j = i + 1; j < livingIndices.length; j++) {
+      adjustAffinity(graph, livingIndices[i]!, livingIndices[j]!, 4);
+      adjustAffinity(graph, livingIndices[j]!, livingIndices[i]!, 4);
+      pairsBonded++;
+    }
+  }
+  return pairsBonded;
+}
+

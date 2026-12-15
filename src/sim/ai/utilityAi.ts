@@ -1,4 +1,5 @@
 import { Season, isLeanSeason, isNight, type WorldClockState } from "../clock.ts";
+import { executeAttack } from "../entities/combat.ts";
 import { CravingCue, evaluateSomaticReport } from "../entities/nutrition.ts";
 import {
   ActorState,
@@ -7,6 +8,7 @@ import {
   LifeStage,
   Species,
   isHerbivore,
+  isPredator,
   type ActorRecord,
   type EntityPool,
 } from "../entities/pool.ts";
@@ -28,11 +30,15 @@ import {
 } from "../items/types.ts";
 import type { SeededPRNG } from "../prng.ts";
 import {
+  INJURY_CARE_MIN_FEELING,
+  applyDefenseBonding,
   applyHearthTendingGratitude,
   applyHuntBonding,
   applyStructureMaintenanceGratitude,
   findBondedBuddy,
   giftItemWithBonding,
+  isActorInjured,
+  tendInjuredActor,
 } from "../social/bonding.ts";
 import {
   CommToken,
@@ -67,6 +73,9 @@ import {
 export interface BandSurvivalMetrics {
   huntsInitiated: number;
   huntsCompleted: number;
+  defensesEngaged: number;
+  threatsRepelled: number;
+  woundsTended: number;
   sharesCount: number;
   theftsCount: number;
   hearthTends: number;
@@ -84,6 +93,9 @@ export function createBandSurvivalMetrics(): BandSurvivalMetrics {
   return {
     huntsInitiated: 0,
     huntsCompleted: 0,
+    defensesEngaged: 0,
+    threatsRepelled: 0,
+    woundsTended: 0,
     sharesCount: 0,
     theftsCount: 0,
     hearthTends: 0,
@@ -118,8 +130,8 @@ export interface AutonomousAiContext {
 }
 
 /**
- * 20 Hz movement steering for autonomous Band humans not currently controlled
- * by a player or assigned to an active HuntSquad.
+ * 20 Hz movement steering & active defense for autonomous Band humans and Suitors
+ * not currently controlled by a player or assigned to an active HuntSquad.
  */
 export function stepHominidUtilityAi(
   pool: EntityPool,
@@ -127,6 +139,8 @@ export function stepHominidUtilityAi(
   overlays: Readonly<WorldOverlays>,
   squads: readonly HuntSquad[],
   campCenter: { x: number; y: number; z: number },
+  social?: Readonly<SocialGraph>,
+  metrics?: BandSurvivalMetrics,
 ): void {
   const inSquad = new Set<number>();
   for (const s of squads) {
@@ -138,6 +152,43 @@ export function stepHominidUtilityAi(
     if (h.lit) {
       litHearth = { x: h.x, z: h.z };
       break;
+    }
+  }
+
+  // Collect living Band members and active threats near camp or bandmates
+  const bandMembers: ActorRecord[] = [];
+  const activeThreats: ActorRecord[] = [];
+  for (const a of pool.records.values()) {
+    if (!a.alive) continue;
+    if (a.species === Species.Human && a.faction === Faction.Band) {
+      bandMembers.push(a);
+    }
+  }
+
+  for (const a of pool.records.values()) {
+    if (!a.alive) continue;
+    const isHostileHuman =
+      a.species === Species.Human &&
+      ((a.faction === Faction.Warband && a.state !== ActorState.Rout) ||
+        (a.faction === Faction.Outcast && a.state === ActorState.Raid));
+    const isActivePredator = isPredator(a.species) && a.state !== ActorState.Flee;
+    const isRampagingMegafauna = a.species === Species.Mammoth && a.state === ActorState.Combat;
+
+    if (!isHostileHuman && !isActivePredator && !isRampagingMegafauna) continue;
+
+    const ax = pool.x[a.id]!;
+    const az = pool.z[a.id]!;
+    let threatensCamp = Math.hypot(ax - campCenter.x, az - campCenter.z) <= 28;
+    if (!threatensCamp) {
+      for (const b of bandMembers) {
+        if (Math.hypot(ax - pool.x[b.id]!, az - pool.z[b.id]!) <= 20) {
+          threatensCamp = true;
+          break;
+        }
+      }
+    }
+    if (threatensCamp) {
+      activeThreats.push(a);
     }
   }
 
@@ -155,9 +206,76 @@ export function stepHominidUtilityAi(
     }
 
     const id = actor.id;
+    const speed = 3.6 * getSprintSpeedMultiplier(actor.inventory);
+
+    // 1. Active defense against nearby predators, warbands, outcast raiders, or rampaging mammoths
+    if (activeThreats.length > 0) {
+      let nearestThreat: ActorRecord | null = null;
+      let nearestDist = Number.POSITIVE_INFINITY;
+      for (const t of activeThreats) {
+        if (!t.alive) continue;
+        const d = Math.hypot(pool.x[t.id]! - pool.x[id]!, pool.z[t.id]! - pool.z[id]!);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestThreat = t;
+        }
+      }
+
+      if (nearestThreat) {
+        const isVulnerable =
+          actor.lifeStage === LifeStage.Infant ||
+          actor.lifeStage === LifeStage.Child ||
+          pool.health[id]! < 28 ||
+          (actor.faction === Faction.Band && actor.personality.boldness < 20 && nearestDist > 6);
+
+        if (isVulnerable) {
+          actor.state = ActorState.Flee;
+          actor.targetEntityId = nearestThreat.id;
+          const safeX = litHearth ? litHearth.x : campCenter.x;
+          const safeZ = litHearth ? litHearth.z : campCenter.z;
+          steerToward(pool, id, safeX, safeZ, 2.0, speed * 1.15);
+        } else {
+          actor.state = ActorState.Combat;
+          actor.targetEntityId = nearestThreat.id;
+          const combatSpeed = 5.0 * getSprintSpeedMultiplier(actor.inventory);
+          steerToward(pool, id, pool.x[nearestThreat.id]!, pool.z[nearestThreat.id]!, 2.2, combatSpeed);
+          if (nearestDist <= 3.2) {
+            const res = executeAttack(pool, id, nearestThreat.id);
+            if (metrics && res.hit && (res.targetKilled || nearestThreat.state === ActorState.Flee || nearestThreat.state === ActorState.Rout)) {
+              metrics.threatsRepelled++;
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    // 2. Move toward a cared-for injured/bleeding bandmate to tend their wounds
+    if (social && actor.faction === Faction.Band && actor.lifeStage !== LifeStage.Infant && !isActorInjured(pool, id)) {
+      let bestPatient: ActorRecord | null = null;
+      let bestFeeling = INJURY_CARE_MIN_FEELING - 1;
+      for (const peer of bandMembers) {
+        if (peer.id === id || !isActorInjured(pool, peer.id)) continue;
+        const dist = Math.hypot(pool.x[peer.id]! - pool.x[id]!, pool.z[peer.id]! - pool.z[id]!);
+        if (dist > 22) continue;
+        const feeling =
+          getAffinity(social, actor.humanIndex, peer.humanIndex) +
+          getKinship(social, actor.humanIndex, peer.humanIndex);
+        if (feeling > bestFeeling) {
+          bestFeeling = feeling;
+          bestPatient = peer;
+        }
+      }
+      if (bestPatient) {
+        actor.state = ActorState.Idle;
+        steerToward(pool, id, pool.x[bestPatient.id]!, pool.z[bestPatient.id]!, 2.2, speed * 1.15);
+        continue;
+      }
+    }
+
+    // 3. Normal warmth, monotony-driven foraging, or camp loitering
     const coldNeed = Math.max(0, 36.8 - pool.bodyTempC[id]!) * 40 + (night ? 35 : 0);
     const campNeed = 15;
-    const speed = 3.6 * getSprintSpeedMultiplier(actor.inventory);
 
     if (litHearth && coldNeed >= campNeed) {
       actor.state = ActorState.WarmByHearth;
@@ -505,9 +623,68 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
         if (mentor.skills.foodPrep > actor.skills.foodPrep) gainSkill(actor.skills, "foodPrep", boost);
       }
     }
+
+    // H. Care for injured or bleeding bandmates according to social feeling (affinity + kinship >= 5)
+    if (actor.lifeStage !== LifeStage.Infant && actor.state !== ActorState.Combat && !isActorInjured(pool, id)) {
+      let bestPatient: ActorRecord | null = null;
+      let bestFeeling = INJURY_CARE_MIN_FEELING - 1;
+      for (const peer of bandHumans) {
+        if (peer.id === id || !isActorInjured(pool, peer.id)) continue;
+        const dist = Math.hypot(pool.x[peer.id]! - pool.x[id]!, pool.z[peer.id]! - pool.z[id]!);
+        if (dist > 5.0) continue;
+        const feeling =
+          getAffinity(social, actor.humanIndex, peer.humanIndex) +
+          getKinship(social, actor.humanIndex, peer.humanIndex);
+        if (feeling > bestFeeling) {
+          bestFeeling = feeling;
+          bestPatient = peer;
+        }
+      }
+      if (bestPatient) {
+        const res = tendInjuredActor(pool, social, id, bestPatient.id, false);
+        if (res.tended) {
+          metrics.woundsTended++;
+          gainSkill(actor.skills, "foodPrep", 1.0);
+          // Also feed the injured bandmate from camp cache if they are hungry
+          if (bestPatient.nutrition.shortEnergy < 1300 && commonsCache && commonsCache.items.length > 0) {
+            const meal = selectBestMealFromCache(commonsCache, bestPatient, CravingCue.None);
+            if (meal && (meal.ownerId === BAND_COMMONS_OWNER || meal.ownerId === id)) {
+              const taken = takeFromStorage(ctx.buffers, pool, social, memories, commonsCache, id, meal.itemId, clock.tick);
+              if (taken.item) {
+                const prepared = prepareHeldFoodIfNeeded(taken.item, primaryHearth?.lit ?? false, items, actor, metrics);
+                bestPatient.inventory.slots[EquipSlot.OffHand] = prepared;
+                ctx.consumeHeldFood(bestPatient.id, EquipSlot.OffHand);
+                metrics.sharesCount++;
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
-  // 2b. Visiting foreign male Suitors perform bride-service labor alongside the Band
+  // 2a. Active defense alarm & cooperative defense bonding when bandmates fight off threats
+  const activeDefenders = bandHumans.filter((a) => a.state === ActorState.Combat && a.targetEntityId > 0);
+  if (activeDefenders.length > 0) {
+    metrics.defensesEngaged++;
+    const caller = activeDefenders[0]!;
+    emitProtoUtterance(
+      comms,
+      ctx.buffers,
+      pool,
+      social,
+      memories,
+      caller.id,
+      [CommToken.Alarm, CommToken.Predator],
+      clock.tick,
+      caller.targetEntityId,
+    );
+    if (activeDefenders.length >= 2) {
+      applyDefenseBonding(pool, social, activeDefenders.map((d) => d.id));
+    }
+  }
+
+  // 2b. Visiting foreign male Suitors perform bride-service labor (or camp defense!) alongside the Band
   if (ctx.tribes) {
     const suitors: ActorRecord[] = [];
     for (const a of pool.records.values()) {
@@ -517,8 +694,9 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
     }
     for (const suitor of suitors) {
       let laborCredited = 0;
-      // Tend hearth fuel
-      if (primaryHearth && primaryHearth.lit && primaryHearth.fuelTicks < 1600 && harvestWoodFuel(resources)) {
+      if (suitor.state === ActorState.Combat && suitor.targetEntityId > 0) {
+        laborCredited += 15;
+      } else if (primaryHearth && primaryHearth.lit && primaryHearth.fuelTicks < 1600 && harvestWoodFuel(resources)) {
         primaryHearth.fuelTicks += 1200;
         metrics.hearthTends++;
         laborCredited += 10;

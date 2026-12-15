@@ -30,6 +30,9 @@ export interface SoakRunResult {
   readonly hearthUptimePct: number;
   readonly huntsInitiated: number;
   readonly huntsCompleted: number;
+  readonly defensesEngaged: number;
+  readonly threatsRepelled: number;
+  readonly woundsTended: number;
   readonly sharesCount: number;
   readonly theftsCount: number;
   readonly garmentsCrafted: number;
@@ -111,7 +114,7 @@ export function runSeasonalSoak(opts: SoakOptions): SoakRunResult {
     }
   }
 
-  // Spawn local deer herd and wolves
+  // Spawn local deer herd and wolves within night/lean-season probing range
   for (let i = 0; i < 4; i++) {
     spawnActor(sim.pool, {
       name: `Deer_${i + 1}`,
@@ -127,9 +130,9 @@ export function runSeasonalSoak(opts: SoakOptions): SoakRunResult {
       name: `Wolf_${i + 1}`,
       species: Species.Wolf,
       faction: Faction.Fauna,
-      x: cx - 28 - i * 4,
+      x: cx - 20 - i * 4,
       y: cy,
-      z: cz - 24,
+      z: cz - 16,
     });
   }
 
@@ -156,6 +159,9 @@ export function runSeasonalSoak(opts: SoakOptions): SoakRunResult {
     hearthUptimePct,
     huntsInitiated: sim.metrics.huntsInitiated,
     huntsCompleted: sim.metrics.huntsCompleted,
+    defensesEngaged: sim.metrics.defensesEngaged,
+    threatsRepelled: sim.metrics.threatsRepelled,
+    woundsTended: sim.metrics.woundsTended,
     sharesCount: sim.metrics.sharesCount,
     theftsCount: sim.metrics.theftsCount,
     garmentsCrafted: sim.metrics.garmentsCrafted,
@@ -174,6 +180,9 @@ export interface GroupSummary {
   readonly avgShares: number;
   readonly avgThefts: number;
   readonly avgHuntsCompleted: number;
+  readonly avgDefensesEngaged: number;
+  readonly avgThreatsRepelled: number;
+  readonly avgWoundsTended: number;
 }
 
 export function summarizeSoakGroup(runs: readonly SoakRunResult[]): GroupSummary {
@@ -183,6 +192,7 @@ export function summarizeSoakGroup(runs: readonly SoakRunResult[]): GroupSummary
       count: 0, avgSurvivors: 0, meanAffinity: 0, strongBondDensity: 0,
       reciprocityIndex: 0, isolatedCount: 0, hearthUptimePct: 0,
       avgShares: 0, avgThefts: 0, avgHuntsCompleted: 0,
+      avgDefensesEngaged: 0, avgThreatsRepelled: 0, avgWoundsTended: 0,
     };
   }
   const avg = (fn: (r: SoakRunResult) => number): number =>
@@ -199,6 +209,9 @@ export function summarizeSoakGroup(runs: readonly SoakRunResult[]): GroupSummary
     avgShares: avg((r) => r.sharesCount),
     avgThefts: avg((r) => r.theftsCount),
     avgHuntsCompleted: avg((r) => r.huntsCompleted),
+    avgDefensesEngaged: avg((r) => r.defensesEngaged),
+    avgThreatsRepelled: avg((r) => r.threatsRepelled),
+    avgWoundsTended: avg((r) => r.woundsTended),
   };
 }
 

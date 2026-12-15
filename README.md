@@ -49,8 +49,8 @@ No abstract inventory grids. No abstract crafting menus.
 - **Compressed Playable Life Stages & Metabolic Fertility:** `Infant` (1 season) → `Child` (2 seasons, hearth-observation skill learning from Adults & Elders) → `Adult` (8 seasons) → `Elder` (4+ seasons, higher skill mentorship, gradual senescence past 15 seasons). Female conception is gated by hidden `fatReserves` and `lipidPool` (low-fat amenorrhea).
 - **Tribe-Level External Relations & Patrilocal Exogamy:** Neighboring valley tribes (`Riverfolk`, `Ridgeclan`, `Northsteppe`) are tracked at the tribe level (`disposition`, `fear`, `exogamyTies`) without consuming any of the 64 internal `SocialGraph` slots. Unmarried adult band males can venture off-map for 2–4 seasons and return with an outbred foreign wife; visiting foreign males (`Faction.Suitor`) enter to perform bride-service labor (hearth tending, foraging into `BAND_COMMONS`, camp repair) until an unmarried band woman departs with them — or until expelled (`expel_suitor`), which sours tribe disposition and raises warband raid risk.
 
-### 8. Autonomous Survival Loops, Bounded Valley & Hard Split
-- **Autonomous, Not Effortless:** NPCs have practice-improved skills (`knapping`, `foraging`, `hunting`, `foodPrep`, `firecraft`), personality traits (`generosity`, `boldness`, `sociability`), and seasonal resource scarcity. Cooperative bands keep fire lit, build/repair camp shelter, hunt in squads, preserve food, and survive Winter; fractious bands let their fire die, pilfer caches, and collapse.
+### 8. Autonomous Survival Loops, Active Defense & Hard Split
+- **Autonomous, Not Effortless:** NPCs have practice-improved skills (`knapping`, `foraging`, `hunting`, `foodPrep`, `firecraft`), personality traits (`generosity`, `boldness`, `sociability`), and seasonal resource scarcity. Cooperative bands keep fire lit, build/repair camp shelter, hunt in squads, **actively defend camp against probing predators, raiding outcasts, warbands, and retaliating megafauna (`Mammoth`s charge & gore; cornered `Deer` kick back)**, and **tend injured/bleeding bandmates according to social feeling (`affinity + kinship >= 5`)** while despised rivals are left to bleed out.
 - **Fixed World:** `512 × 512 × 128` (`33,554,432` voxels) in two flat contiguous `TypedArray`s (`67.1 MB` voxels, `33.5 MB` lighting). No chunk streaming, no entity hibernation, no origin shifting.
 - **Headless Simulation (`src/sim/`):** Fixed 20 Hz tick (`~0.27 ms/tick` with 60 active actors), seeded `Xoshiro128**` PRNG, swept AABB physics (`Y -> X -> Z`), 3D DDA raycasting, bounded 3D voxel A*, BFS skylight/blocklight. **Zero graphics imports.**
 - **Dumb Renderer Contract (`src/render/`):** Subscribes to dirty `16 × 16 × 16` chunk queues, builds face-culled meshes with 2-bit baked vertex AO (`2 × u32` per vertex), and consumes read-only `RenderSnapshot`s containing 8-part modular voxel rig instances, 16-bit diegetic condition tints, proto-utterances, perceived emotion cues, somatic/hedonic state, and micro-climate cues.
@@ -73,12 +73,12 @@ src/
 │   ├── physics/             # Swept AABB (Y->X->Z), 3D DDA raycast, bounded 3D A*
 │   ├── items/               # 7-slot physical inventory, organic + lithic items, food profiles, physical crafting
 │   ├── entities/            # SoA pools (64-slot recycling), diploid genetics, aging/reproduction, traits, nutrition, psychology, survival, combat, lineage
-│   ├── fauna/               # Wind/vision sensory cones, predators, HuntSquad blackboard
-│   ├── social/              # SocialGraph & metrics, bonding, proto-utterances, emotion/composure, memory, gossip, external tribes & exogamy, raids
-│   └── ai/                  # Closed-loop autonomous hominid utility AI & suitor bride-service
+│   ├── fauna/               # Wind/vision sensory cones, retaliating wildlife, predators, HuntSquad blackboard
+│   ├── social/              # SocialGraph & metrics, bonding & wound care, proto-utterances, emotion/composure, memory, gossip, external tribes & exogamy, raids
+│   └── ai/                  # Closed-loop autonomous hominid utility AI, camp defense & suitor bride-service
 ├── render/                  # Read-only mesher, worker batching, 8-part rigs, RenderSnapshot
 └── cli/                     # Headless valley runner (`sim`) & multi-seed winter soak analyzer (`soak`)
-tests/                       # 45 tests across 15 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics)
+tests/                       # 48 tests across 16 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics/defense)
 ```
 
 ---
@@ -91,7 +91,7 @@ Requires [Bun](https://bun.sh/) (`>= 1.2`).
 # Install dev dependencies (TypeScript & Bun types)
 bun install
 
-# Run all 45 headless invariant & simulation tests
+# Run all 48 headless invariant & simulation tests
 bun test
 
 # Strict TypeScript typecheck

@@ -18,7 +18,8 @@ export type PlayerAction =
   | { readonly type: "inspect_storage"; readonly storageVoxelIndex: number }
   | { readonly type: "tend_hearth"; readonly hearthVoxelIndex: number; readonly fuelTicks: number }
   | { readonly type: "unequip"; readonly slot: EquipSlot }
-  | { readonly type: "expel_suitor"; readonly suitorEntityId: number };
+  | { readonly type: "expel_suitor"; readonly suitorEntityId: number }
+  | { readonly type: "tend_wounds"; readonly patientEntityId: number };
 
 export interface ActionEnvelope {
   readonly playerId: string;

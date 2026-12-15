@@ -8,7 +8,7 @@
   - **Headless Simulation (`src/sim/`):** Owns voxel buffers, swept AABB physics, BFS lighting, micro-climate, Paleolithic construction/decay, physicalized crafting, opaque nutrition, decoupled food psychology, fauna, pre-linguistic communication, and autonomous social/utility AI. Runs on a fixed 20 Hz tick with a seeded deterministic PRNG (`Xoshiro128**`). **Zero graphics imports.**
   - **Dumb Renderer (`src/render/`):** Subscribes to dirty `16 × 16 × 16` chunk queues, builds face-culled meshes with baked 2-bit vertex AO (`2 × u32` per vertex), and consumes read-only `RenderSnapshot`s. **Never mutates simulation state.**
 - **Multiplayer Readiness:** All player input routes through `submitAction(playerId, action)` with `Map<playerId, entityId>` ownership, `extractRenderSnapshot(sim, viewerPlayerId)` filters perceptual cues per viewer, and every human (AI or player) shares the exact same symmetric `SocialGraph` matrices.
-- **Verification Model:** All core systems are gated by headless `bun test` invariants (45 tests across 15 files) and multi-seed seasonal soak analysis (`bun run soak`).
+- **Verification Model:** All core systems are gated by headless `bun test` invariants (48 tests across 16 files) and multi-seed seasonal soak analysis (`bun run soak`).
 
 ---
 
@@ -55,5 +55,5 @@
 ---
 
 ## 7. Headless Test Invariants (`bun test`)
-45 tests across 15 suites covering all 17 core engine invariants (Addressing & Memory 1–3, Dirty Tracking 4–7, Meshing & Lighting 8–12, Physics & Gameplay AI 13–17), pre-linguistic communication & composure, physicalized organic+lithic crafting, opaque nutrition & psychological variety, autonomous winter survival & social-graph divergence, micro-climate & Paleolithic construction/decay, diploid genetics & 64-slot recycling, life-stage aging & patrilocal exogamy, determinism, and zero-graphics-import enforcement in `src/sim/`.
+48 tests across 16 suites covering all 17 core engine invariants (Addressing & Memory 1–3, Dirty Tracking 4–7, Meshing & Lighting 8–12, Physics & Gameplay AI 13–17), pre-linguistic communication & composure, physicalized organic+lithic crafting, opaque nutrition & psychological variety, autonomous winter survival & social-graph divergence, micro-climate & Paleolithic construction/decay, diploid genetics & 64-slot recycling, life-stage aging & patrilocal exogamy, active camp defense, wildlife retaliation & social-feeling injury care, determinism, and zero-graphics-import enforcement in `src/sim/`.
 

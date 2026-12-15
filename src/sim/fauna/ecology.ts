@@ -1,4 +1,4 @@
-import type { WorldClockState } from "../clock.ts";
+import { isLeanSeason, isNight, type WorldClockState } from "../clock.ts";
 import { executeAttack } from "../entities/combat.ts";
 import {
   ActorState,
@@ -113,7 +113,7 @@ export function stepFaunaEcology(
     if (isHerbivore(actor.species)) {
       stepHerbivore(buffers, pool, clock, actor, scratchLivingHumans);
     } else if (isPredator(actor.species)) {
-      stepPredator(pool, actor, scratchLivingHumans, scratchDeadCarcasses);
+      stepPredator(pool, clock, actor, scratchLivingHumans, scratchDeadCarcasses);
     }
   }
 }
@@ -126,6 +126,37 @@ function stepHerbivore(
   humans: readonly ActorRecord[],
 ): void {
   const id = herbivore.id;
+
+  // Provoked megafauna (Mammoth) in Combat charges and gores its attacker
+  if (herbivore.state === ActorState.Combat && herbivore.targetEntityId > 0) {
+    const target = pool.records.get(herbivore.targetEntityId);
+    if (!target || !target.alive || pool.health[id]! <= pool.maxHealth[id]! * 0.25) {
+      herbivore.state = pool.bleedRate[id]! > 0 ? ActorState.Flee : ActorState.Idle;
+      if (!target || !target.alive) herbivore.targetEntityId = 0;
+    } else {
+      const dx = pool.x[target.id]! - pool.x[id]!;
+      const dz = pool.z[target.id]! - pool.z[id]!;
+      const dist = Math.hypot(dx, dz) || 1;
+      if (dist > 28) {
+        herbivore.state = ActorState.Idle;
+        herbivore.targetEntityId = 0;
+        pool.vx[id] = 0;
+        pool.vz[id] = 0;
+        return;
+      }
+      pool.yaw[id] = Math.atan2(dz, dx);
+      if (dist > 2.8) {
+        pool.vx[id] = (dx / dist) * 5.0;
+        pool.vz[id] = (dz / dist) * 5.0;
+      } else {
+        pool.vx[id] = 0;
+        pool.vz[id] = 0;
+        executeAttack(pool, id, target.id);
+      }
+      return;
+    }
+  }
+
   let threatId = herbivore.targetEntityId;
   let detectedThreat = false;
 
@@ -150,6 +181,17 @@ function stepHerbivore(
     const fx = pool.x[id]! - pool.x[threatId]!;
     const fz = pool.z[id]! - pool.z[threatId]!;
     const len = Math.hypot(fx, fz);
+
+    // Cornered wounded Deer kicks/antler-strikes back if attacker closes right on top of it
+    if (
+      herbivore.species === Species.Deer &&
+      pool.bleedRate[id]! > 0 &&
+      pool.health[id]! < pool.maxHealth[id]! * 0.65 &&
+      len <= 2.5
+    ) {
+      executeAttack(pool, id, threatId);
+    }
+
     if (len > 1e-4) {
       const speed = herbivore.species === Species.Mammoth ? 4.2 : 6.5;
       pool.vx[id] = (fx / len) * speed;
@@ -173,6 +215,7 @@ function stepHerbivore(
 
 function stepPredator(
   pool: EntityPool,
+  clock: Readonly<WorldClockState>,
   predator: ActorRecord,
   humans: readonly ActorRecord[],
   carcasses: readonly ActorRecord[],
@@ -181,9 +224,52 @@ function stepPredator(
   const px = pool.x[id]!;
   const pz = pool.z[id]!;
 
+  // 0a. Critically wounded predator flees from its attacker
+  if (predator.state === ActorState.Flee || pool.health[id]! <= pool.maxHealth[id]! * 0.25) {
+    predator.state = ActorState.Flee;
+    const tx = predator.targetEntityId > 0 ? (pool.x[predator.targetEntityId] ?? predator.homeX) : predator.homeX;
+    const tz = predator.targetEntityId > 0 ? (pool.z[predator.targetEntityId] ?? predator.homeZ) : predator.homeZ;
+    const fx = px - tx;
+    const fz = pz - tz;
+    const len = Math.hypot(fx, fz) || 1;
+    if (len < 36) {
+      pool.vx[id] = (fx / len) * 6.0;
+      pool.vz[id] = (fz / len) * 6.0;
+      pool.yaw[id] = Math.atan2(fz, fx);
+    } else {
+      pool.vx[id] = 0;
+      pool.vz[id] = 0;
+    }
+    return;
+  }
+
+  // 0b. Active Combat retaliation (predator fights back against whoever attacked it)
+  if (predator.state === ActorState.Combat && predator.targetEntityId > 0) {
+    const target = pool.records.get(predator.targetEntityId);
+    if (target && target.alive) {
+      const dx = pool.x[target.id]! - px;
+      const dz = pool.z[target.id]! - pz;
+      const len = Math.hypot(dx, dz) || 1;
+      if (len <= 28) {
+        pool.yaw[id] = Math.atan2(dz, dx);
+        if (len > 2.0) {
+          pool.vx[id] = (dx / len) * 5.8;
+          pool.vz[id] = (dz / len) * 5.8;
+        } else {
+          pool.vx[id] = 0;
+          pool.vz[id] = 0;
+          executeAttack(pool, id, target.id);
+        }
+        return;
+      }
+    }
+    predator.state = ActorState.Idle;
+    predator.targetEntityId = 0;
+  }
+
   // 1. Contest unguarded carcasses first
   let bestCarcass: ActorRecord | null = null;
-  let bestCarcassDist = 28;
+  let bestCarcassDist = 32;
   for (const carcass of carcasses) {
     const d = Math.hypot(pool.x[carcass.id]! - px, pool.z[carcass.id]! - pz);
     if (d < bestCarcassDist) {
@@ -210,21 +296,22 @@ function stepPredator(
     return;
   }
 
-  // 2. Stalk isolated gatherers (humans with no other human within 10 voxels)
+  // 2. Stalk isolated gatherers OR probe humans at night / in lean seasons (or Cave Lions)
+  const boldProbe = isNight(clock) || isLeanSeason(clock) || predator.species === Species.CaveLion;
   let prey: ActorRecord | null = null;
-  let bestDist = 24;
+  let bestDist = boldProbe ? 38 : 30;
   for (const h of humans) {
     const d = Math.hypot(pool.x[h.id]! - px, pool.z[h.id]! - pz);
     if (d >= bestDist) continue;
-    let isolated = true;
+    let nearbyAllies = 0;
     for (const other of humans) {
       if (other.id === h.id) continue;
-      if (Math.hypot(pool.x[other.id]! - pool.x[h.id]!, pool.z[other.id]! - pool.z[h.id]!) < 10) {
-        isolated = false;
-        break;
+      if (Math.hypot(pool.x[other.id]! - pool.x[h.id]!, pool.z[other.id]! - pool.z[h.id]!) < 9) {
+        nearbyAllies++;
       }
     }
-    if (isolated) {
+    const vulnerable = nearbyAllies === 0 || (boldProbe && nearbyAllies <= 2);
+    if (vulnerable) {
       bestDist = d;
       prey = h;
     }
@@ -236,8 +323,8 @@ function stepPredator(
     const dx = pool.x[prey.id]! - px;
     const dz = pool.z[prey.id]! - pz;
     const len = Math.hypot(dx, dz) || 1;
-    if (len > 1.8) {
-      const speed = len < 8 ? 5.8 : 3.6;
+    if (len > 2.0) {
+      const speed = len < 10 ? 5.8 : 4.0;
       pool.vx[id] = (dx / len) * speed;
       pool.vz[id] = (dz / len) * speed;
       pool.yaw[id] = Math.atan2(dz, dx);
@@ -248,6 +335,7 @@ function stepPredator(
     }
   } else {
     predator.state = ActorState.Idle;
+    predator.targetEntityId = 0;
     pool.vx[id] = 0;
     pool.vz[id] = 0;
   }

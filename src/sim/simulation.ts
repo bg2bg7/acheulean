@@ -65,7 +65,10 @@ import {
   stepExternalAggressors,
   type AggressorState,
 } from "./social/aggressors.ts";
-import { applyStructureMaintenanceGratitude } from "./social/bonding.ts";
+import {
+  applyStructureMaintenanceGratitude,
+  tendInjuredActor,
+} from "./social/bonding.ts";
 import {
   createCommunicationBus,
   emitProtoUtterance,
@@ -300,9 +303,25 @@ export class Simulation {
       name: "Grey Wolf",
       species: Species.Wolf,
       faction: Faction.Fauna,
-      x: cx - 30,
+      x: cx - 24,
       y: cy + 2,
-      z: cz - 26,
+      z: cz - 20,
+    });
+    spawnActor(this.pool, {
+      name: "Spotted Hyena",
+      species: Species.Hyena,
+      faction: Faction.Fauna,
+      x: cx + 28,
+      y: cy + 2,
+      z: cz - 22,
+    });
+    spawnActor(this.pool, {
+      name: "Steppe Mammoth",
+      species: Species.Mammoth,
+      faction: Faction.Fauna,
+      x: cx - 28,
+      y: cy + 2,
+      z: cz + 26,
     });
   }
 
@@ -385,7 +404,15 @@ export class Simulation {
 
     // AI & Ecology
     stepHuntSquads(this.pool, this.huntSquads);
-    stepHominidUtilityAi(this.pool, this.clock, this.overlays, this.huntSquads, this.campCenter);
+    stepHominidUtilityAi(
+      this.pool,
+      this.clock,
+      this.overlays,
+      this.huntSquads,
+      this.campCenter,
+      this.social,
+      this.metrics,
+    );
     stepFaunaEcology(this.buffers, this.pool, this.clock);
     const hostileTribe = selectHostileTribe(this.tribes);
     stepExternalAggressors(
@@ -676,6 +703,14 @@ export class Simulation {
         case "expel_suitor": {
           if (expelForeignSuitor(this.pool, this.tribes, act.suitorEntityId, this.clock.tick)) {
             this.log("suitor_expelled", `Player #${pid} expelled foreign suitor #${act.suitorEntityId}`);
+          }
+          break;
+        }
+        case "tend_wounds": {
+          const cared = tendInjuredActor(this.pool, this.social, pid, act.patientEntityId, true);
+          if (cared.tended) {
+            this.metrics.woundsTended++;
+            this.log("tend_wounds", `Player #${pid} tended wounds of #${act.patientEntityId}`);
           }
           break;
         }
