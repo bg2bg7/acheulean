@@ -1,0 +1,464 @@
+import { stepHominidUtilityAi } from "./ai/utilityAi.ts";
+import { BlockId } from "./blocks.ts";
+import {
+  advanceClock,
+  createWorldClock,
+  type WorldClockState,
+} from "./clock.ts";
+import type { ActionEnvelope, PlayerAction } from "./commands.ts";
+import { executeAttack } from "./entities/combat.ts";
+import {
+  killActorAndHandleLineage,
+  type LineageTransferResult,
+} from "./entities/lineage.ts";
+import {
+  ControllerKind,
+  Faction,
+  Species,
+  createEntityPool,
+  readPhysicsBody,
+  spawnActor,
+  writePhysicsBody,
+  type EntityPool,
+} from "./entities/pool.ts";
+import { stepSurvival } from "./entities/survival.ts";
+import { stepFaunaEcology } from "./fauna/ecology.ts";
+import {
+  createHuntSquad,
+  stepHuntSquads,
+  type HuntSquad,
+} from "./fauna/huntSquad.ts";
+import {
+  performTwoHandCraft,
+  startWorldCraftProcess,
+  stepWorldCraftProcesses,
+} from "./items/crafting.ts";
+import { equipItem, getSprintSpeedMultiplier, unequipItem } from "./items/inventory.ts";
+import { EquipSlot, ItemIdAllocator, ItemTypeId } from "./items/types.ts";
+import { stepSweptAABB } from "./physics/aabb.ts";
+import { SeededPRNG } from "./prng.ts";
+import {
+  createAggressorState,
+  stepExternalAggressors,
+  type AggressorState,
+} from "./social/aggressors.ts";
+import {
+  createCommunicationBus,
+  emitProtoUtterance,
+  pruneExpiredUtterances,
+  type CommunicationBus,
+} from "./social/communication.ts";
+import { rollHumanComposure } from "./social/emotions.ts";
+import { stepHearthGossip } from "./social/gossip.ts";
+import { adjustAffinity, createSocialGraph, setKinship, type SocialGraph } from "./social/graph.ts";
+import {
+  SalientEventKind,
+  checkVisualStolenItemDetection,
+  createMemoryStore,
+  emitLocalSalientEvent,
+  inspectStorageNode,
+  takeFromStorage,
+  type MemoryStore,
+} from "./social/memory.ts";
+import type { WorldBuffers } from "./world/buffers.ts";
+import type { ChunkTracker } from "./world/chunks.ts";
+import { setVoxelAndRelight } from "./world/lighting.ts";
+import { decayBloodDecals, type WorldOverlays } from "./world/overlays.ts";
+import {
+  createEmptyWorld,
+  createFlatWorld,
+  generateValleyWorld,
+  type GeneratedWorld,
+} from "./world/worldgen.ts";
+
+export interface SimulationEventLog {
+  tick: number;
+  kind: string;
+  detail: string;
+}
+
+export interface SimulationOptions {
+  seed?: number;
+  worldMode?: "valley" | "flat" | "empty";
+  flatFloorY?: number;
+  useSharedArrayBuffer?: boolean;
+  populateBand?: boolean;
+}
+
+/**
+ * Headless Simulation Engine (fixed 20 Hz tick, seeded PRNG, zero graphics imports).
+ * Supports 1..N player-controlled entities via submitAction(playerId, action).
+ */
+export class Simulation {
+  readonly prng: SeededPRNG;
+  readonly clock: WorldClockState;
+  readonly buffers: WorldBuffers;
+  readonly chunks: ChunkTracker;
+  readonly overlays: WorldOverlays;
+  readonly pool: EntityPool;
+  readonly items: ItemIdAllocator;
+  readonly social: SocialGraph;
+  readonly memories: MemoryStore;
+  readonly comms: CommunicationBus;
+  readonly huntSquads: HuntSquad[] = [];
+  readonly aggressors: AggressorState;
+  readonly eventLog: SimulationEventLog[] = [];
+  readonly campCenter: { x: number; y: number; z: number };
+  readonly northCorridor: { x: number; y: number; z: number };
+  readonly southCorridor: { x: number; y: number; z: number };
+
+  private actionQueue: ActionEnvelope[] = [];
+
+  constructor(options: SimulationOptions = {}) {
+    const seed = options.seed ?? 1337;
+    this.prng = new SeededPRNG(seed);
+    this.clock = createWorldClock(this.prng);
+
+    let generated: GeneratedWorld;
+    const mode = options.worldMode ?? "valley";
+    if (mode === "empty") {
+      generated = createEmptyWorld(options.useSharedArrayBuffer ?? false);
+    } else if (mode === "flat") {
+      generated = createFlatWorld(options.flatFloorY ?? 16, BlockId.Grass, options.useSharedArrayBuffer ?? false);
+    } else {
+      generated = generateValleyWorld(seed, options.useSharedArrayBuffer ?? false);
+    }
+
+    this.buffers = generated.buffers;
+    this.chunks = generated.chunks;
+    this.overlays = generated.overlays;
+    this.campCenter = generated.campCenter;
+    this.northCorridor = generated.northCorridor;
+    this.southCorridor = generated.southCorridor;
+
+    this.pool = createEntityPool();
+    this.items = new ItemIdAllocator();
+    this.social = createSocialGraph();
+    this.memories = createMemoryStore();
+    this.comms = createCommunicationBus();
+    this.aggressors = createAggressorState();
+
+    if (options.populateBand) {
+      this.populateInitialValley();
+    }
+  }
+
+  /** Populates an initial band (player + child + band peers) and local fauna. */
+  populateInitialValley(): void {
+    const cx = this.campCenter.x;
+    const cy = this.campCenter.y;
+    const cz = this.campCenter.z;
+
+    const founder = spawnActor(this.pool, {
+      name: "Kael",
+      species: Species.Human,
+      faction: Faction.Band,
+      x: cx + 2.5,
+      y: cy + 1,
+      z: cz + 2.5,
+      controller: ControllerKind.Player,
+      playerId: "local",
+      composure: rollHumanComposure(this.prng.nextFloat()),
+      perceptiveness: this.prng.nextInt(35, 70),
+    });
+    equipItem(founder.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.FlintSpear, founder.id, founder.id));
+    equipItem(founder.inventory, EquipSlot.Torso, this.items.create(ItemTypeId.FurTunic, founder.id, founder.id));
+
+    const child = spawnActor(this.pool, {
+      name: "Tala",
+      species: Species.Human,
+      faction: Faction.Band,
+      x: cx + 4.5,
+      y: cy + 1,
+      z: cz + 2.5,
+      parentIds: [founder.id],
+      composure: rollHumanComposure(this.prng.nextFloat()),
+      perceptiveness: this.prng.nextInt(30, 65),
+    });
+    setKinship(this.social, founder.humanIndex, child.humanIndex, 100);
+
+    const peerNames = ["Bram", "Nora", "Orin", "Sera"];
+    for (let i = 0; i < peerNames.length; i++) {
+      const peer = spawnActor(this.pool, {
+        name: peerNames[i]!,
+        species: Species.Human,
+        faction: Faction.Band,
+        x: cx - 3 + i * 2,
+        y: cy + 1,
+        z: cz - 3,
+        composure: rollHumanComposure(this.prng.nextFloat()),
+        perceptiveness: this.prng.nextInt(25, 75),
+      });
+      equipItem(peer.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.WoodenSpear, peer.id, peer.id));
+    }
+
+    // Spawn a small herd of deer and a wolf
+    for (let i = 0; i < 3; i++) {
+      spawnActor(this.pool, {
+        name: `Deer ${i + 1}`,
+        species: Species.Deer,
+        faction: Faction.Fauna,
+        x: cx + 22 + i * 3,
+        y: cy + 2,
+        z: cz + 18,
+      });
+    }
+    spawnActor(this.pool, {
+      name: "Grey Wolf",
+      species: Species.Wolf,
+      faction: Faction.Fauna,
+      x: cx - 30,
+      y: cy + 2,
+      z: cz - 26,
+    });
+  }
+
+  /** Single-player convenience wrapper (routes to playerId = "local"). */
+  submitPlayerAction(action: PlayerAction): void {
+    this.submitAction("local", action);
+  }
+
+  /** Multiplayer-ready action submission routed by playerId -> entityId. */
+  submitAction(playerId: string, action: PlayerAction): void {
+    this.actionQueue.push({ playerId, action });
+  }
+
+  /** Kills any actor and handles ironman PLAYER -> heir possession transfer. */
+  killActor(entityId: number): LineageTransferResult {
+    const res = killActorAndHandleLineage(this.pool, entityId);
+    if (res.transferred) {
+      this.log("lineage_transfer", `Control transferred from #${res.previousPlayerId} to heir #${res.newPlayerId}`);
+    } else if (res.lineageExtinct) {
+      this.log("lineage_extinct", `Player #${res.previousPlayerId} died with no eligible heir`);
+    }
+    return res;
+  }
+
+  /** Advances the simulation by exactly one fixed 20 Hz tick. */
+  step(): void {
+    advanceClock(this.clock, this.prng);
+    this.processActionQueue();
+    this.stepHearths();
+    stepWorldCraftProcesses(this.overlays, this.items, this.clock.tick);
+    pruneExpiredUtterances(this.comms, this.clock.tick);
+
+    // AI & Ecology
+    stepHuntSquads(this.pool, this.huntSquads);
+    stepHominidUtilityAi(this.pool, this.clock, this.overlays, this.huntSquads, this.campCenter);
+    stepFaunaEcology(this.buffers, this.pool, this.clock);
+    stepExternalAggressors(
+      this.pool,
+      this.clock,
+      this.overlays,
+      this.aggressors,
+      this.campCenter,
+      this.northCorridor,
+      this.items,
+    );
+
+    // Swept AABB physics (Y -> X -> Z) for all living entities
+    for (const actor of this.pool.records.values()) {
+      if (!actor.alive) continue;
+      const body = readPhysicsBody(this.pool, actor.id);
+      stepSweptAABB(this.buffers, body);
+      writePhysicsBody(this.pool, actor.id, body);
+    }
+
+    // Survival, bleeding & deaths
+    const newlyDead = stepSurvival(this.pool, this.clock, this.overlays);
+    for (const deadId of newlyDead) {
+      this.killActor(deadId);
+    }
+
+    // Social graph & hearth gossip at 2 Hz (every 10 ticks)
+    if ((this.clock.tick % 10) === 0) {
+      const gossipCount = stepHearthGossip(this.pool, this.overlays, this.social, this.memories);
+      if (gossipCount > 0) {
+        this.log("gossip", `${gossipCount} memory transfer(s) around lit hearths`);
+      }
+      this.checkStolenItemsInLOS();
+      decayBloodDecals(this.overlays, this.clock.tick);
+    }
+  }
+
+  stepMany(ticks: number): void {
+    for (let i = 0; i < ticks; i++) {
+      this.step();
+    }
+  }
+
+  private processActionQueue(): void {
+    while (this.actionQueue.length > 0) {
+      const env = this.actionQueue.shift()!;
+      const pid = this.pool.controlledEntities.get(env.playerId) ?? (env.playerId === "local" ? this.pool.playerEntityId : 0);
+      const player = pid > 0 ? this.pool.records.get(pid) : undefined;
+      if (!player || !player.alive) continue;
+
+      const act = env.action;
+      switch (act.type) {
+        case "move": {
+          const mult = getSprintSpeedMultiplier(player.inventory);
+          this.pool.vx[pid] = act.vx * mult;
+          this.pool.vz[pid] = act.vz * mult;
+          if (act.stealth !== undefined) player.stealth = act.stealth;
+          if (act.jump && this.pool.grounded[pid] === 1) {
+            this.pool.vy[pid] = 9.2;
+            this.pool.grounded[pid] = 0;
+          }
+          break;
+        }
+        case "attack": {
+          const res = executeAttack(this.pool, pid, act.targetEntityId);
+          // Symmetric outward hostility update on attacker's social row
+          if (res.hit && player.humanIndex >= 0) {
+            const target = this.pool.records.get(act.targetEntityId);
+            if (target && target.humanIndex >= 0) {
+              adjustAffinity(this.social, player.humanIndex, target.humanIndex, -25);
+              adjustAffinity(this.social, target.humanIndex, player.humanIndex, -35);
+            }
+          }
+          break;
+        }
+        case "hunt_rally": {
+          const members = [pid, ...act.recruitIds.filter((id) => id !== pid)];
+          const squad = createHuntSquad(this.pool, this.clock, act.targetEntityId, members);
+          this.huntSquads.push(squad);
+          this.log("hunt_rally", `Squad of ${members.length} rallied on target #${act.targetEntityId}`);
+          break;
+        }
+        case "share_meat": {
+          // Symmetric outward warmth update on giver's row + local salient event
+          if (player.humanIndex >= 0) {
+            const recipient = this.pool.records.get(act.recipientId);
+            if (recipient && recipient.humanIndex >= 0) {
+              adjustAffinity(this.social, player.humanIndex, recipient.humanIndex, 10);
+            }
+          }
+          emitLocalSalientEvent(
+            this.buffers,
+            this.pool,
+            this.social,
+            this.memories,
+            SalientEventKind.ShareMeat,
+            pid,
+            act.recipientId,
+            this.clock.tick,
+            18,
+            8,
+          );
+          break;
+        }
+        case "communicate": {
+          emitProtoUtterance(
+            this.comms,
+            this.buffers,
+            this.pool,
+            this.social,
+            this.memories,
+            pid,
+            act.tokens,
+            this.clock.tick,
+            act.subjectEntityId ?? 0,
+          );
+          break;
+        }
+        case "craft_hands": {
+          performTwoHandCraft(this.items, player.inventory, pid);
+          break;
+        }
+        case "craft_world": {
+          startWorldCraftProcess(
+            this.buffers,
+            this.overlays,
+            player.inventory,
+            pid,
+            act.targetX,
+            act.targetY,
+            act.targetZ,
+            this.clock.tick,
+          );
+          break;
+        }
+        case "take_from_storage": {
+          const node = this.overlays.storageNodes.get(act.storageVoxelIndex);
+          if (node) {
+            const res = takeFromStorage(
+              this.buffers,
+              this.pool,
+              this.social,
+              this.memories,
+              node,
+              pid,
+              act.itemId,
+              this.clock.tick,
+            );
+            if (res.item) {
+              equipItem(player.inventory, EquipSlot.OffHand, res.item);
+            }
+          }
+          break;
+        }
+        case "inspect_storage": {
+          const node = this.overlays.storageNodes.get(act.storageVoxelIndex);
+          if (node) {
+            inspectStorageNode(this.pool, this.social, this.memories, node, pid, this.clock.tick);
+          }
+          break;
+        }
+        case "tend_hearth": {
+          const hearth = this.overlays.hearths.get(act.hearthVoxelIndex);
+          if (hearth) {
+            hearth.fuelTicks += act.fuelTicks;
+            if (!hearth.lit && hearth.fuelTicks > 0) {
+              hearth.lit = true;
+              setVoxelAndRelight(this.buffers, this.chunks, hearth.x, hearth.y, hearth.z, BlockId.HearthLit);
+            }
+          }
+          break;
+        }
+        case "unequip": {
+          unequipItem(player.inventory, act.slot);
+          break;
+        }
+      }
+    }
+  }
+
+  private stepHearths(): void {
+    for (const hearth of this.overlays.hearths.values()) {
+      if (!hearth.lit) continue;
+      hearth.fuelTicks -= 1;
+      if (hearth.fuelTicks <= 0) {
+        hearth.fuelTicks = 0;
+        hearth.lit = false;
+        setVoxelAndRelight(this.buffers, this.chunks, hearth.x, hearth.y, hearth.z, BlockId.HearthUnlit);
+        this.log("hearth_out", `Hearth at (${hearth.x},${hearth.y},${hearth.z}) burned out`);
+      }
+    }
+  }
+
+  private checkStolenItemsInLOS(): void {
+    for (const observer of this.pool.records.values()) {
+      if (!observer.alive || observer.species !== Species.Human) continue;
+      for (const suspect of this.pool.records.values()) {
+        if (!suspect.alive || suspect.species !== Species.Human || suspect.id === observer.id) continue;
+        checkVisualStolenItemDetection(
+          this.buffers,
+          this.pool,
+          this.social,
+          this.memories,
+          observer.id,
+          suspect.id,
+          this.clock.tick,
+        );
+      }
+    }
+  }
+
+  private log(kind: string, detail: string): void {
+    this.eventLog.push({ tick: this.clock.tick, kind, detail });
+    if (this.eventLog.length > 256) {
+      this.eventLog.shift();
+    }
+  }
+}

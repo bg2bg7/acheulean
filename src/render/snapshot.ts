@@ -1,0 +1,69 @@
+import type { Simulation } from "../sim/simulation.ts";
+import type { ProtoUtterance } from "../sim/social/communication.ts";
+import { readNearbyEmotions, type EmotionReading } from "../sim/social/emotions.ts";
+import { drainDirtyChunks } from "../sim/world/chunks.ts";
+import type { BloodDecal } from "../sim/world/overlays.ts";
+import type { ChunkMeshData } from "./mesher.ts";
+import { buildRigInstance, type RigInstance } from "./rig.ts";
+import { buildChunkMeshBatch } from "./worker.ts";
+
+export interface RenderSnapshot {
+  readonly tick: number;
+  readonly dayTick: number;
+  readonly ambientTempC: number;
+  readonly windX: number;
+  readonly windZ: number;
+  readonly viewerEntityId: number;
+  readonly playerEntityId: number;
+  readonly rebuiltMeshes: ReadonlyArray<{ readonly chunkIdx: number; readonly mesh: ChunkMeshData }>;
+  readonly rigs: ReadonlyArray<RigInstance>;
+  readonly bloodDecals: ReadonlyArray<Readonly<BloodDecal>>;
+  /** Active pre-linguistic proto-utterances visible/audible to the viewer */
+  readonly activeUtterances: ReadonlyArray<Readonly<ProtoUtterance>>;
+  /** Diegetic emotional posture/gaze cues perceived by the viewer (respecting composure & LOS) */
+  readonly perceivedEmotions: ReadonlyArray<EmotionReading>;
+}
+
+/**
+ * Produces a read-only RenderSnapshot for a dumb GPU renderer (SDL3 GPU / WebGPU)
+ * from a specific player's perspective (supporting future multiplayer clients).
+ * Only drains the dirty chunk queue — never mutates simulation logic state.
+ */
+export function extractRenderSnapshot(sim: Simulation, viewerPlayerId = "local"): RenderSnapshot {
+  const dirtyIndices = drainDirtyChunks(sim.chunks);
+  const rebuiltMeshes = buildChunkMeshBatch(sim.buffers, dirtyIndices);
+
+  const rigs: RigInstance[] = [];
+  for (const actor of sim.pool.records.values()) {
+    rigs.push(buildRigInstance(sim.pool, actor));
+  }
+
+  const viewerEntityId =
+    sim.pool.controlledEntities.get(viewerPlayerId) ??
+    (viewerPlayerId === "local" ? sim.pool.playerEntityId : 0);
+
+  const perceivedEmotions = viewerEntityId > 0
+    ? readNearbyEmotions(sim.buffers, sim.pool, sim.social, viewerEntityId, sim.clock.tick)
+    : [];
+
+  const activeUtterances = viewerEntityId > 0
+    ? sim.comms.activeUtterances.filter(
+        (u) => u.speakerId === viewerEntityId || u.perceivedBy.includes(viewerEntityId),
+      )
+    : sim.comms.activeUtterances;
+
+  return {
+    tick: sim.clock.tick,
+    dayTick: sim.clock.dayTick,
+    ambientTempC: sim.clock.ambientTempC,
+    windX: sim.clock.windX,
+    windZ: sim.clock.windZ,
+    viewerEntityId,
+    playerEntityId: sim.pool.playerEntityId,
+    rebuiltMeshes,
+    rigs,
+    bloodDecals: Array.from(sim.overlays.bloodDecals.values()),
+    activeUtterances,
+    perceivedEmotions,
+  };
+}
