@@ -77,21 +77,26 @@ src/
 │   ├── social/              # SocialGraph & metrics, bonding & wound care, proto-utterances, emotion/composure, memory, gossip, external tribes & exogamy, raids
 │   └── ai/                  # Closed-loop autonomous hominid utility AI, camp defense & suitor bride-service
 ├── render/                  # Read-only mesher, worker batching, 8-part rigs, RenderSnapshot
+├── server/                  # Bun HTTP + WebSocket host & binary chunk mesh protocol (`bun run play`)
+├── client/                  # Pure WebGPU first-person renderer (WGSL), dual-hand viewmodel & diegetic HUD
 └── cli/                     # Headless valley runner (`sim`) & multi-seed winter soak analyzer (`soak`)
-tests/                       # 48 tests across 16 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics/defense)
+tests/                       # 50 tests across 17 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics/defense/webgpu)
 ```
 
 ---
 
 ## Quick Start
 
-Requires [Bun](https://bun.sh/) (`>= 1.2`).
+Requires [Bun](https://bun.sh/) (`>= 1.2`) and a WebGPU-capable browser (Chrome/Edge 113+, Firefox/Safari with WebGPU).
 
 ```bash
 # Install dev dependencies (TypeScript & Bun types)
 bun install
 
-# Run all 48 headless invariant & simulation tests
+# Launch the first-person pure WebGPU client & 20 Hz Bun valley server
+bun run play
+
+# Run all 50 headless invariant, simulation & WebGPU protocol tests
 bun test
 
 # Strict TypeScript typecheck

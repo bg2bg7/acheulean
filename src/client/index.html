@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Acheulean — WebGPU First-Person Survival</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #0e0c0a; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; color: #e8dcc8; }
+    #gpu-canvas { width: 100%; height: 100%; display: block; }
+    #vignette { position: fixed; inset: 0; pointer-events: none; transition: box-shadow 0.4s ease; }
+    #reticle {
+      position: fixed; left: 50%; top: 50%; width: 5px; height: 5px;
+      margin: -2.5px 0 0 -2.5px; border-radius: 50%;
+      background: rgba(245, 232, 206, 0.78); pointer-events: none;
+      box-shadow: 0 0 4px rgba(0, 0, 0, 0.7);
+    }
+    #target-cue {
+      position: fixed; left: 50%; top: calc(50% + 18px); transform: translateX(-50%);
+      font-size: 13px; letter-spacing: 0.04em; color: #f0dfc2;
+      text-shadow: 0 1px 4px rgba(0,0,0,0.9); pointer-events: none; transition: opacity 0.2s;
+    }
+    #world-labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    .utterance-tag {
+      position: absolute; transform: translate(-50%, -100%);
+      padding: 3px 8px; border-radius: 4px;
+      background: rgba(24, 18, 13, 0.78); border: 1px solid rgba(214, 152, 82, 0.55);
+      color: #f3d7a8; font-size: 11px; font-weight: 600; letter-spacing: 0.08em;
+      white-space: nowrap;
+    }
+    #hands-bar {
+      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+      padding: 6px 14px; border-radius: 6px;
+      background: rgba(18, 14, 11, 0.62); border: 1px solid rgba(224, 198, 160, 0.22);
+      font-size: 12px; letter-spacing: 0.04em; color: #e2d1b6; pointer-events: none;
+    }
+    #dev-drawer {
+      display: none; position: fixed; left: 14px; top: 14px;
+      padding: 10px 12px; border-radius: 6px;
+      background: rgba(12, 10, 8, 0.78); border: 1px solid rgba(255,255,255,0.14);
+      font-family: ui-monospace, monospace; font-size: 11px; line-height: 1.5;
+      white-space: pre; color: #d8cdb8; pointer-events: none;
+    }
+    #radial-menu {
+      display: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      grid-template-columns: repeat(3, 132px); gap: 8px;
+      padding: 14px; border-radius: 10px;
+      background: rgba(18, 14, 11, 0.88); border: 1px solid rgba(214, 152, 82, 0.45);
+    }
+    #radial-menu button {
+      padding: 10px 8px; border-radius: 6px; border: 1px solid rgba(224, 198, 160, 0.3);
+      background: rgba(48, 35, 24, 0.85); color: #f2e2c4; cursor: pointer;
+      font-size: 12px; font-weight: 600; letter-spacing: 0.04em;
+    }
+    #radial-menu button:hover { background: rgba(155, 86, 36, 0.85); }
+    #start-overlay {
+      position: fixed; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px;
+      background: radial-gradient(circle at center, rgba(28, 19, 12, 0.78), rgba(10, 8, 6, 0.94));
+      cursor: pointer; text-align: center; padding: 24px;
+    }
+    #start-overlay h1 { font-size: 32px; letter-spacing: 0.16em; font-weight: 700; color: #f3dec0; }
+    #start-overlay p { max-width: 520px; font-size: 13px; line-height: 1.6; color: #cbb99d; }
+    .controls-hint {
+      font-family: ui-monospace, monospace; font-size: 12px; color: #e2c08d;
+      background: rgba(255,255,255,0.05); padding: 10px 16px; border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gpu-canvas"></canvas>
+  <div id="vignette"></div>
+  <div id="world-labels"></div>
+  <div id="reticle"></div>
+  <div id="target-cue"></div>
+  <div id="hands-bar">L: empty   |   R: empty</div>
+  <div id="dev-drawer"></div>
+
+  <div id="radial-menu">
+    <button data-radial="alarm">ALARM · PREDATOR</button>
+    <button data-radial="share">SHARE · FOOD</button>
+    <button data-radial="groom">GROOM · BOND</button>
+    <button data-radial="rally">RALLY · PREY</button>
+    <button data-radial="windbreak">BUILD WINDBREAK</button>
+    <button data-radial="bedding">LAY BEDDING</button>
+  </div>
+
+  <div id="start-overlay">
+    <h1>ACHEULEAN</h1>
+    <p id="start-status">Initializing pure WebGPU...</p>
+    <div class="controls-hint">
+      WASD Move · Mouse Look · Space Jump · Shift Stealth<br />
+      LMB Attack / Dig · RMB Share / Eat · C Two-Hand Craft · T Tend Wounds · Q Signals &amp; Build · F3 Dev
+    </div>
+  </div>
+
+  <script type="module" src="/client.js"></script>
+</body>
+</html>
