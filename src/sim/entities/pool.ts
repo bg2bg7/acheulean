@@ -1,6 +1,7 @@
 import type { FoodFamily } from "../items/food.ts";
 import { createPhysicalInventory, type PhysicalInventory } from "../items/inventory.ts";
 import type { PhysicsBody } from "../physics/aabb.ts";
+import { GENOME_BYTES } from "./genetics.ts";
 import { createNutritionState, type NutritionState } from "./nutrition.ts";
 import { createFoodPsychologyState, type FoodPsychologyState } from "./psychology.ts";
 import {
@@ -11,7 +12,7 @@ import {
 } from "./traits.ts";
 
 export const MAX_ENTITIES = 256;
-export const MAX_HUMANS = 64;
+export const MAX_HUMANS = 64; // Permanent cap on living tribe members in SocialGraph
 
 export const enum ControllerKind {
   AI = 0,
@@ -32,6 +33,19 @@ export const enum Faction {
   Outcast = 1,
   Warband = 2,
   Fauna = 3,
+  Suitor = 4, // Peaceful visiting foreign male performing bride-service labor
+}
+
+export const enum Sex {
+  Male = 0,
+  Female = 1,
+}
+
+export const enum LifeStage {
+  Infant = 0,
+  Child = 1,
+  Adult = 2,
+  Elder = 3,
 }
 
 export const enum ActorState {
@@ -48,12 +62,26 @@ export const enum ActorState {
   Dead = 10,
 }
 
+/** Permanent lightweight genealogy record preserved even after a live 64-slot humanIndex is recycled. */
+export interface GenealogyRecord {
+  readonly lineageId: number;
+  readonly name: string;
+  readonly sex: Sex;
+  readonly parentLineageIds: readonly number[];
+  readonly birthTick: number;
+  deathTick: number;
+  readonly genome: Uint8Array;
+}
+
 export interface ActorRecord {
-  readonly id: number; // EntityId (1..MAX_ENTITIES-1; 0 reserved for none/BAND_COMMONS)
-  readonly humanIndex: number; // 0..MAX_HUMANS-1 for humans, -1 for fauna
+  readonly id: number; // Recyclable live EntityId (1..MAX_ENTITIES-1)
+  readonly lineageId: number; // Immutable permanent global ID for genealogy & provenance
+  readonly humanIndex: number; // Recyclable 0..MAX_HUMANS-1 for tribe/band humans, -1 for fauna/outsiders
   name: string;
   species: Species;
   faction: Faction;
+  sex: Sex;
+  lifeStage: LifeStage;
   controller: ControllerKind;
   state: ActorState;
   alive: boolean;
@@ -104,10 +132,24 @@ export interface ActorRecord {
   foodPreferences: FoodFamily[];
   /** Current bonded pair-foraging buddy entityId (0 = solo) */
   buddyEntityId: number;
+  /** 16-locus diploid genome (32 bytes) */
+  genome: Uint8Array;
+  /** LineageId of current mate (0 = unmarried) */
+  mateLineageId: number;
+  /** Remaining ticks of pregnancy (0 = not pregnant) */
+  gestationTicks: number;
+  /** Father's genome snapshot stored at conception */
+  gestationFatherGenome: Uint8Array | null;
+  gestationFatherId: number;
+  /** External tribe ID (0 = local tribe / none; 1..N = neighboring valley tribe) */
+  externalTribeId: number;
+  /** Accumulated bride-service score for visiting foreign male suitors */
+  brideServiceScore: number;
 }
 
 /**
  * SoA typed pools for hot per-tick entity data + actor records map.
+ * Supports recyclable 64-slot tribe humanIndex & permanent lineageId genealogy.
  */
 export interface EntityPool {
   // Spatial & Physics (SoA)
@@ -131,12 +173,16 @@ export interface EntityPool {
   bleedRate: Float32Array; // Health lost per second
   morale: Float32Array;    // 0..100
 
-  // Bookkeeping
+  // Bookkeeping & Recyclable Slot Free-Lists
   active: Uint8Array;
   records: Map<number, ActorRecord>;
+  genealogy: Map<number, GenealogyRecord>;
   humanIdByIndex: Int32Array; // humanIndex -> entityId (-1 if unused)
+  freeEntityIds: number[];
+  freeHumanIndices: number[];
   nextEntityId: number;
   nextHumanIndex: number;
+  nextLineageId: number;
   /** Primary local player entity ID (kept in sync with controlledEntities.get("local")) */
   playerEntityId: number;
   /** Multiplayer-ready mapping from playerId -> controlled entityId */
@@ -167,9 +213,13 @@ export function createEntityPool(): EntityPool {
     morale: new Float32Array(MAX_ENTITIES),
     active: new Uint8Array(MAX_ENTITIES),
     records: new Map(),
+    genealogy: new Map(),
     humanIdByIndex,
+    freeEntityIds: [],
+    freeHumanIndices: [],
     nextEntityId: 1,
     nextHumanIndex: 0,
+    nextLineageId: 1,
     playerEntityId: 0,
     controlledEntities: new Map(),
     lineageExtinct: false,
@@ -183,6 +233,9 @@ export interface SpawnActorOptions {
   x: number;
   y: number;
   z: number;
+  sex?: Sex;
+  lifeStage?: LifeStage;
+  ageTicks?: number;
   controller?: ControllerKind;
   playerId?: string;
   yaw?: number;
@@ -193,28 +246,43 @@ export interface SpawnActorOptions {
   skills?: ActorSkills;
   personality?: ActorPersonality;
   foodPreferences?: FoodFamily[];
+  genome?: Uint8Array;
+  externalTribeId?: number;
+  birthTick?: number;
 }
 
 export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorRecord {
-  const id = pool.nextEntityId++;
+  const id = pool.freeEntityIds.length > 0 ? pool.freeEntityIds.pop()! : pool.nextEntityId++;
   if (id >= MAX_ENTITIES) {
     throw new Error(`EntityPool capacity (${MAX_ENTITIES}) exceeded`);
   }
 
+  const lineageId = pool.nextLineageId++;
+
+  // Only local tribe/outcast humans consume one of the 64 internal SocialGraph slots.
+  // Foreign warbands and visiting suitors are tracked at the tribe level (humanIndex = -1).
   let humanIndex = -1;
-  if (opts.species === Species.Human) {
-    humanIndex = pool.nextHumanIndex++;
+  const usesTribeSlot =
+    opts.species === Species.Human &&
+    (opts.faction === Faction.Band || opts.faction === Faction.Outcast);
+
+  if (usesTribeSlot) {
+    humanIndex =
+      pool.freeHumanIndices.length > 0
+        ? pool.freeHumanIndices.pop()!
+        : pool.nextHumanIndex++;
     if (humanIndex >= MAX_HUMANS) {
-      throw new Error(`Human capacity (${MAX_HUMANS}) exceeded`);
+      throw new Error(`Tribe capacity (${MAX_HUMANS}) exceeded`);
     }
     pool.humanIdByIndex[humanIndex] = id;
   }
 
   const isMammoth = opts.species === Species.Mammoth;
   const isHuman = opts.species === Species.Human;
-  const hw = isMammoth ? 0.9 : isHuman ? 0.3 : 0.4;
-  const h = isMammoth ? 2.8 : isHuman ? 1.8 : 1.2;
-  const maxHp = isMammoth ? 220 : opts.species === Species.CaveLion ? 130 : 100;
+  const stage = opts.lifeStage ?? LifeStage.Adult;
+  const hw = isMammoth ? 0.9 : isHuman ? (stage === LifeStage.Infant ? 0.2 : 0.3) : 0.4;
+  const h = isMammoth ? 2.8 : isHuman ? (stage === LifeStage.Infant ? 0.9 : stage === LifeStage.Child ? 1.3 : 1.8) : 1.2;
+  const maxHp = isMammoth ? 220 : opts.species === Species.CaveLion ? 130 : stage === LifeStage.Infant ? 65 : 100;
 
   pool.active[id] = 1;
   pool.x[id] = opts.x;
@@ -237,19 +305,24 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
 
   const controller = opts.playerId ? ControllerKind.Player : (opts.controller ?? ControllerKind.AI);
   const playerId = controller === ControllerKind.Player ? (opts.playerId ?? "local") : null;
+  const sex = opts.sex ?? ((lineageId & 1) === 0 ? Sex.Female : Sex.Male);
+  const genome = opts.genome ? new Uint8Array(opts.genome) : new Uint8Array(GENOME_BYTES).fill(128);
 
   const record: ActorRecord = {
     id,
+    lineageId,
     humanIndex,
     name: opts.name,
     species: opts.species,
     faction: opts.faction,
+    sex,
+    lifeStage: stage,
     controller,
     state: ActorState.Idle,
     alive: true,
     parentIds: opts.parentIds ? [...opts.parentIds] : [],
     childrenIds: [],
-    ageTicks: 0,
+    ageTicks: opts.ageTicks ?? 0,
     inventory: createPhysicalInventory(),
     laborContribution: 10,
     butchered: false,
@@ -273,15 +346,38 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
     personality: opts.personality ? { ...opts.personality } : createDefaultPersonality(),
     foodPreferences: opts.foodPreferences ? [...opts.foodPreferences] : [],
     buddyEntityId: 0,
+    genome,
+    mateLineageId: 0,
+    gestationTicks: 0,
+    gestationFatherGenome: null,
+    gestationFatherId: 0,
+    externalTribeId: opts.externalTribeId ?? 0,
+    brideServiceScore: 0,
   };
 
+  const parentLineageIds: number[] = [];
   if (opts.parentIds) {
     for (const pid of opts.parentIds) {
       const parent = pool.records.get(pid);
-      if (parent && !parent.childrenIds.includes(id)) {
-        parent.childrenIds.push(id);
+      if (parent) {
+        if (!parent.childrenIds.includes(id)) {
+          parent.childrenIds.push(id);
+        }
+        parentLineageIds.push(parent.lineageId);
       }
     }
+  }
+
+  if (isHuman) {
+    pool.genealogy.set(lineageId, {
+      lineageId,
+      name: record.name,
+      sex,
+      parentLineageIds,
+      birthTick: opts.birthTick ?? 0,
+      deathTick: -1,
+      genome,
+    });
   }
 
   pool.records.set(id, record);
@@ -292,6 +388,36 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
     }
   }
   return record;
+}
+
+/**
+ * Releases a dead or departed actor's live EntityId and 64-slot humanIndex back to free-lists
+ * so the tribe can turn over across unlimited generations within the 16 KB SocialGraph.
+ */
+export function releaseActorSlot(
+  pool: EntityPool,
+  entityId: number,
+  currentTick: number,
+  onClearHumanSlot?: (humanIndex: number) => void,
+): boolean {
+  const actor = pool.records.get(entityId);
+  if (!actor) return false;
+
+  const gen = pool.genealogy.get(actor.lineageId);
+  if (gen && gen.deathTick === -1) {
+    gen.deathTick = currentTick;
+  }
+
+  if (actor.humanIndex >= 0) {
+    pool.humanIdByIndex[actor.humanIndex] = -1;
+    if (onClearHumanSlot) onClearHumanSlot(actor.humanIndex);
+    pool.freeHumanIndices.push(actor.humanIndex);
+  }
+
+  pool.active[entityId] = 0;
+  pool.records.delete(entityId);
+  pool.freeEntityIds.push(entityId);
+  return true;
 }
 
 export function readPhysicsBodyInto(pool: Readonly<EntityPool>, id: number, out: PhysicsBody): void {

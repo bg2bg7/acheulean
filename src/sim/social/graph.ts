@@ -77,6 +77,25 @@ export function getKinship(graph: Readonly<SocialGraph>, aIdx: number, bIdx: num
   return graph.kinship[pairIdx(graph, aIdx, bIdx)]!;
 }
 
+/** Zeroes both row and column for a recycled tribe humanIndex (0..63). */
+export function clearHumanSlot(graph: SocialGraph, slotIdx: number): void {
+  if (slotIdx < 0 || slotIdx >= graph.capacity) return;
+  const cap = graph.capacity;
+  const rowBase = slotIdx * cap;
+  for (let i = 0; i < cap; i++) {
+    graph.affinity[rowBase + i] = 0;
+    graph.fear[rowBase + i] = 0;
+    graph.debt[rowBase + i] = 0;
+    graph.kinship[rowBase + i] = 0;
+
+    const colIdx = i * cap + slotIdx;
+    graph.affinity[colIdx] = 0;
+    graph.fear[colIdx] = 0;
+    graph.debt[colIdx] = 0;
+    graph.kinship[colIdx] = 0;
+  }
+}
+
 export interface SocialGraphMetrics {
   readonly memberCount: number;
   readonly meanAffinity: number;

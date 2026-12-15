@@ -71,6 +71,7 @@ export function stepExternalAggressors(
   campCenter: { x: number; y: number; z: number },
   northCorridor: { x: number; y: number; z: number },
   itemAlloc: ItemIdAllocator,
+  hostileTribeId = 0,
 ): void {
   const bandMembers: ActorRecord[] = [];
   const outcasts: ActorRecord[] = [];
@@ -119,6 +120,9 @@ export function stepExternalAggressors(
     aggressors.lastRaidDay = clock.day;
     aggressors.warbandStance = WarbandStance.Marching;
     const spawned = spawnRivalWarband(pool, itemAlloc, northCorridor, 4);
+    if (hostileTribeId > 0) {
+      for (const r of spawned) r.externalTribeId = hostileTribeId;
+    }
     warband.push(...spawned);
   }
 

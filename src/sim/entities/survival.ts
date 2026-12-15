@@ -8,13 +8,15 @@ import {
 import type { WorldBuffers } from "../world/buffers.ts";
 import { evaluateMicroclimate } from "../world/microclimate.ts";
 import { StorageKind, addBloodDecal, type WorldOverlays } from "../world/overlays.ts";
+import { expressPhenotype } from "./genetics.ts";
 import { getClottingMultiplier, getStaminaCapMultiplier, stepNutrition } from "./nutrition.ts";
-import { ActorState, Species, type EntityPool } from "./pool.ts";
+import { ActorState, LifeStage, Species, type EntityPool } from "./pool.ts";
 import { stepFoodPsychology } from "./psychology.ts";
 
 /**
  * Updates metabolic needs, hidden opaque nutrition digestion, micro-climate (shade, heat stress,
- * wind chill, rain/wading wetness, comfort/bedding), psychological monotony, food spoilage, and bleeding.
+ * wind chill, rain/wading wetness, comfort/bedding), genetic resilience, life-stage modifiers,
+ * psychological monotony, food spoilage, and bleeding.
  */
 export function stepSurvival(
   buffers: Readonly<WorldBuffers>,
@@ -67,9 +69,10 @@ export function stepSurvival(
 
     let clottingMult = 1.0;
 
-    // Thermal, micro-climate, hidden nutrition, & psychological loop for humans
+    // Thermal, micro-climate, genetic, hidden nutrition, & psychological loop for humans
     if (actor.species === Species.Human) {
       const micro = evaluateMicroclimate(buffers, clock, ax, ay, az, nearLitHearth);
+      const pheno = expressPhenotype(actor.genome);
 
       // Rain exposure & wading in water soak hides (reducing insulation!)
       if (doOneHz) {
@@ -80,7 +83,10 @@ export function stepSurvival(
         }
       }
 
-      const insulation = getEffectiveInsulation(actor.inventory);
+      const stageColdMod =
+        actor.lifeStage === LifeStage.Infant ? -2.0 :
+        actor.lifeStage === LifeStage.Elder ? -1.5 : 0;
+      const insulation = getEffectiveInsulation(actor.inventory) + pheno.coldResilienceC + stageColdMod;
       const coldDelta = Math.max(0, 18 - micro.effectiveTempC - insulation);
 
       // Step hidden multi-channel physiology & sync effective calorie reserve
@@ -136,8 +142,12 @@ export function stepSurvival(
         pool.health[id] = Math.min(pool.maxHealth[id]!, pool.health[id]! + healRate * TICK_DT);
       }
 
-      // Stamina recovery capped by hidden mineral/protein/rabbit-starvation state & boosted by comfort
-      const staminaCap = 100 * getStaminaCapMultiplier(actor.nutrition);
+      // Stamina recovery capped by hidden nutrition, genetics, and life stage
+      const stageStaminaMult =
+        actor.lifeStage === LifeStage.Infant ? 0.45 :
+        actor.lifeStage === LifeStage.Child ? 0.75 :
+        actor.lifeStage === LifeStage.Elder ? 0.72 : 1.0;
+      const staminaCap = 100 * getStaminaCapMultiplier(actor.nutrition) * pheno.peakStaminaMult * stageStaminaMult;
       const comfortRegen = micro.comfortScore >= 70 ? 8.5 : 6.0;
       const speedSq = pool.vx[id]! ** 2 + pool.vz[id]! ** 2;
       if (speedSq < 4 && !micro.heatStressed) {

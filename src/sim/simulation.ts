@@ -12,6 +12,7 @@ import {
 } from "./clock.ts";
 import type { ActionEnvelope, PlayerAction } from "./commands.ts";
 import { executeAttack } from "./entities/combat.ts";
+import { createOutbredGenome } from "./entities/genetics.ts";
 import {
   killActorAndHandleLineage,
   type LineageTransferResult,
@@ -20,6 +21,8 @@ import { ingestFood } from "./entities/nutrition.ts";
 import {
   ControllerKind,
   Faction,
+  LifeStage,
+  Sex,
   Species,
   createEntityPool,
   readPhysicsBodyInto,
@@ -31,6 +34,10 @@ import {
   recordSensoryConsumption,
   type MealPsychologicalOutcome,
 } from "./entities/psychology.ts";
+import {
+  getSeasonTicks,
+  stepAgingAndReproduction,
+} from "./entities/reproduction.ts";
 import { stepSurvival } from "./entities/survival.ts";
 import {
   rollFoodPreferences,
@@ -84,6 +91,13 @@ import {
   takeFromStorage,
   type MemoryStore,
 } from "./social/memory.ts";
+import {
+  createTribeSystemState,
+  expelForeignSuitor,
+  selectHostileTribe,
+  stepPatrilocalExogamy,
+  type TribeSystemState,
+} from "./social/tribes.ts";
 import type { WorldBuffers } from "./world/buffers.ts";
 import type { ChunkTracker } from "./world/chunks.ts";
 import {
@@ -143,6 +157,7 @@ export class Simulation {
   readonly comms: CommunicationBus;
   readonly huntSquads: HuntSquad[] = [];
   readonly aggressors: AggressorState;
+  readonly tribes: TribeSystemState;
   readonly metrics: BandSurvivalMetrics;
   readonly eventLog: SimulationEventLog[] = [];
   readonly campCenter: { x: number; y: number; z: number };
@@ -185,6 +200,7 @@ export class Simulation {
     this.memories = createMemoryStore();
     this.comms = createCommunicationBus();
     this.aggressors = createAggressorState();
+    this.tribes = createTribeSystemState();
     this.metrics = createBandSurvivalMetrics();
 
     if (options.populateBand) {
@@ -197,11 +213,15 @@ export class Simulation {
     const cx = this.campCenter.x;
     const cy = this.campCenter.y;
     const cz = this.campCenter.z;
+    const seasonTicks = getSeasonTicks(this.clock);
 
     const founder = spawnActor(this.pool, {
       name: "Kael",
       species: Species.Human,
       faction: Faction.Band,
+      sex: Sex.Male,
+      lifeStage: LifeStage.Adult,
+      ageTicks: seasonTicks * 4,
       x: cx + 2.5,
       y: cy + 1,
       z: cz + 2.5,
@@ -212,6 +232,7 @@ export class Simulation {
       skills: rollSkills(this.prng),
       personality: rollPersonality(this.prng),
       foodPreferences: rollFoodPreferences(this.prng),
+      genome: createOutbredGenome(this.prng, 1),
     });
     equipItem(founder.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.FlintSpear, founder.id, founder.id));
     equipItem(founder.inventory, EquipSlot.Torso, this.items.create(ItemTypeId.FurTunic, founder.id, founder.id));
@@ -220,6 +241,9 @@ export class Simulation {
       name: "Tala",
       species: Species.Human,
       faction: Faction.Band,
+      sex: Sex.Female,
+      lifeStage: LifeStage.Child,
+      ageTicks: Math.round(seasonTicks * 1.5),
       x: cx + 4.5,
       y: cy + 1,
       z: cz + 2.5,
@@ -229,15 +253,25 @@ export class Simulation {
       skills: rollSkills(this.prng),
       personality: rollPersonality(this.prng),
       foodPreferences: rollFoodPreferences(this.prng),
+      genome: createOutbredGenome(this.prng, 2),
     });
     setKinship(this.social, founder.humanIndex, child.humanIndex, 100);
 
-    const peerNames = ["Bram", "Nora", "Orin", "Sera"];
-    for (let i = 0; i < peerNames.length; i++) {
+    const peerSpecs: Array<[string, Sex]> = [
+      ["Bram", Sex.Male],
+      ["Nora", Sex.Female],
+      ["Orin", Sex.Male],
+      ["Sera", Sex.Female],
+    ];
+    for (let i = 0; i < peerSpecs.length; i++) {
+      const [peerName, peerSex] = peerSpecs[i]!;
       const peer = spawnActor(this.pool, {
-        name: peerNames[i]!,
+        name: peerName,
         species: Species.Human,
         faction: Faction.Band,
+        sex: peerSex,
+        lifeStage: LifeStage.Adult,
+        ageTicks: seasonTicks * 4,
         x: cx - 3 + i * 2,
         y: cy + 1,
         z: cz - 3,
@@ -246,6 +280,7 @@ export class Simulation {
         skills: rollSkills(this.prng),
         personality: rollPersonality(this.prng),
         foodPreferences: rollFoodPreferences(this.prng),
+        genome: createOutbredGenome(this.prng, 3 + i),
       });
       equipItem(peer.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.WoodenSpear, peer.id, peer.id));
     }
@@ -301,13 +336,23 @@ export class Simulation {
     stepWorldCraftProcesses(this.overlays, this.items, this.clock.tick);
     pruneExpiredUtterances(this.comms, this.clock.tick);
 
-    // 1 Hz seasonal resource ecology, structural decay, & autonomous band survival decisions
+    // 1 Hz seasonal resource ecology, structural decay, aging/reproduction, exogamy, & autonomous band survival
     if ((this.clock.tick % 20) === 0) {
       stepResourceEcology(this.resources, this.clock.season);
       const collapsed = stepStructureDecay(this.buffers, this.chunks, this.overlays, this.clock.weather, 1.0);
       if (collapsed > 0) {
         this.metrics.structuresCollapsed += collapsed;
       }
+      stepAgingAndReproduction(this.pool, this.clock, this.social, this.prng, (id) => this.killActor(id));
+      stepPatrilocalExogamy(
+        this.pool,
+        this.social,
+        this.tribes,
+        this.clock,
+        this.prng,
+        this.campCenter,
+        this.northCorridor,
+      );
       if (this.enableAutonomousSurvival) {
         stepAutonomousBandDecisions({
           buffers: this.buffers,
@@ -324,6 +369,7 @@ export class Simulation {
           huntSquads: this.huntSquads,
           campCenter: this.campCenter,
           metrics: this.metrics,
+          tribes: this.tribes,
           consumeHeldFood: (actorId, slot) => this.consumeHeldFood(actorId, slot),
         });
       }
@@ -341,6 +387,7 @@ export class Simulation {
     stepHuntSquads(this.pool, this.huntSquads);
     stepHominidUtilityAi(this.pool, this.clock, this.overlays, this.huntSquads, this.campCenter);
     stepFaunaEcology(this.buffers, this.pool, this.clock);
+    const hostileTribe = selectHostileTribe(this.tribes);
     stepExternalAggressors(
       this.pool,
       this.clock,
@@ -349,6 +396,7 @@ export class Simulation {
       this.campCenter,
       this.northCorridor,
       this.items,
+      hostileTribe ? hostileTribe.id : 0,
     );
 
     // Swept AABB physics (Y -> X -> Z) for all living entities (zero per-entity object alloc)
@@ -623,6 +671,12 @@ export class Simulation {
         }
         case "unequip": {
           unequipItem(player.inventory, act.slot);
+          break;
+        }
+        case "expel_suitor": {
+          if (expelForeignSuitor(this.pool, this.tribes, act.suitorEntityId, this.clock.tick)) {
+            this.log("suitor_expelled", `Player #${pid} expelled foreign suitor #${act.suitorEntityId}`);
+          }
           break;
         }
       }

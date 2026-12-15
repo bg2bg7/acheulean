@@ -43,7 +43,13 @@ No abstract inventory grids. No abstract crafting menus.
 - **Strictly Paleolithic Landscaping & Building:** Soft-earth excavation (`Dirt`, `Grass`, `Sand`, `Clay`, `Snow` — never solid `Stone` bedrock) and grounded low-tech structures (`DryStoneWall` capped at 2 high, supported `LeanToCanopy`, `ThornBarrier`, `LogCrossing` over `Water`, and `Bedding`).
 - **Weathering & Communal Maintenance:** All built structures erode with time, rain, and storms — collapsing back to `AIR` (dirtying chunks & restoring skylight) at `0` integrity unless repaired by band members.
 
-### 7. Autonomous Survival Loops, Bounded Valley & Hard Split
+### 7. Diploid Genetics, Life-Stage Aging & Patrilocal Exogamy
+- **Permanent 64-Member Tribe Cap & Unlimited Turnover:** Internal `SocialGraph` slots (`MAX_HUMANS = 64`, `16 KB`) are cleanly recycled via free-lists (`releaseActorSlot` + `clearHumanSlot`) while every human retains an immutable `lineageId` in a permanent genealogy registry.
+- **16-Locus Diploid Genetics:** Each human carries a 32-byte diploid genome (`Uint8Array(32)`) inherited via Mendelian recombination with 3% mutation drift. Alleles express directly onto `composure`, `perceptiveness`, temperament biases, `coldResilienceC`, `peakStaminaMult`, and `toxinResistance`, with homozygosity-driven **inbreeding depression** penalizing fertility, cold resilience, and stamina.
+- **Compressed Playable Life Stages & Metabolic Fertility:** `Infant` (1 season) → `Child` (2 seasons, hearth-observation skill learning from Adults & Elders) → `Adult` (8 seasons) → `Elder` (4+ seasons, higher skill mentorship, gradual senescence past 15 seasons). Female conception is gated by hidden `fatReserves` and `lipidPool` (low-fat amenorrhea).
+- **Tribe-Level External Relations & Patrilocal Exogamy:** Neighboring valley tribes (`Riverfolk`, `Ridgeclan`, `Northsteppe`) are tracked at the tribe level (`disposition`, `fear`, `exogamyTies`) without consuming any of the 64 internal `SocialGraph` slots. Unmarried adult band males can venture off-map for 2–4 seasons and return with an outbred foreign wife; visiting foreign males (`Faction.Suitor`) enter to perform bride-service labor (hearth tending, foraging into `BAND_COMMONS`, camp repair) until an unmarried band woman departs with them — or until expelled (`expel_suitor`), which sours tribe disposition and raises warband raid risk.
+
+### 8. Autonomous Survival Loops, Bounded Valley & Hard Split
 - **Autonomous, Not Effortless:** NPCs have practice-improved skills (`knapping`, `foraging`, `hunting`, `foodPrep`, `firecraft`), personality traits (`generosity`, `boldness`, `sociability`), and seasonal resource scarcity. Cooperative bands keep fire lit, build/repair camp shelter, hunt in squads, preserve food, and survive Winter; fractious bands let their fire die, pilfer caches, and collapse.
 - **Fixed World:** `512 × 512 × 128` (`33,554,432` voxels) in two flat contiguous `TypedArray`s (`67.1 MB` voxels, `33.5 MB` lighting). No chunk streaming, no entity hibernation, no origin shifting.
 - **Headless Simulation (`src/sim/`):** Fixed 20 Hz tick (`~0.27 ms/tick` with 60 active actors), seeded `Xoshiro128**` PRNG, swept AABB physics (`Y -> X -> Z`), 3D DDA raycasting, bounded 3D voxel A*, BFS skylight/blocklight. **Zero graphics imports.**
@@ -66,13 +72,13 @@ src/
 │   ├── world/               # WorldBuffers, ChunkTracker, BFS lighting, overlays, microclimate, construction, resources, worldgen
 │   ├── physics/             # Swept AABB (Y->X->Z), 3D DDA raycast, bounded 3D A*
 │   ├── items/               # 7-slot physical inventory, organic + lithic items, food profiles, physical crafting
-│   ├── entities/            # SoA entity pools, traits/skills, opaque nutrition, psychological variety, survival, combat, lineage
+│   ├── entities/            # SoA pools (64-slot recycling), diploid genetics, aging/reproduction, traits, nutrition, psychology, survival, combat, lineage
 │   ├── fauna/               # Wind/vision sensory cones, predators, HuntSquad blackboard
-│   ├── social/              # SocialGraph & metrics, bonding, proto-utterances, emotion/composure, memory, gossip, raids
-│   └── ai/                  # Closed-loop autonomous hominid utility AI
+│   ├── social/              # SocialGraph & metrics, bonding, proto-utterances, emotion/composure, memory, gossip, external tribes & exogamy, raids
+│   └── ai/                  # Closed-loop autonomous hominid utility AI & suitor bride-service
 ├── render/                  # Read-only mesher, worker batching, 8-part rigs, RenderSnapshot
 └── cli/                     # Headless valley runner (`sim`) & multi-seed winter soak analyzer (`soak`)
-tests/                       # 41 tests across 14 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate)
+tests/                       # 45 tests across 15 files (all 17 core invariants + social/crafting/nutrition/survival/microclimate/genetics)
 ```
 
 ---
@@ -85,7 +91,7 @@ Requires [Bun](https://bun.sh/) (`>= 1.2`).
 # Install dev dependencies (TypeScript & Bun types)
 bun install
 
-# Run all 41 headless invariant & simulation tests
+# Run all 45 headless invariant & simulation tests
 bun test
 
 # Strict TypeScript typecheck

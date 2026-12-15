@@ -8,7 +8,7 @@
   - **Headless Simulation (`src/sim/`):** Owns voxel buffers, swept AABB physics, BFS lighting, micro-climate, Paleolithic construction/decay, physicalized crafting, opaque nutrition, decoupled food psychology, fauna, pre-linguistic communication, and autonomous social/utility AI. Runs on a fixed 20 Hz tick with a seeded deterministic PRNG (`Xoshiro128**`). **Zero graphics imports.**
   - **Dumb Renderer (`src/render/`):** Subscribes to dirty `16 × 16 × 16` chunk queues, builds face-culled meshes with baked 2-bit vertex AO (`2 × u32` per vertex), and consumes read-only `RenderSnapshot`s. **Never mutates simulation state.**
 - **Multiplayer Readiness:** All player input routes through `submitAction(playerId, action)` with `Map<playerId, entityId>` ownership, `extractRenderSnapshot(sim, viewerPlayerId)` filters perceptual cues per viewer, and every human (AI or player) shares the exact same symmetric `SocialGraph` matrices.
-- **Verification Model:** All core systems are gated by headless `bun test` invariants (41 tests across 14 files) and multi-seed seasonal soak analysis (`bun run soak`).
+- **Verification Model:** All core systems are gated by headless `bun test` invariants (45 tests across 15 files) and multi-seed seasonal soak analysis (`bun run soak`).
 
 ---
 
@@ -46,5 +46,14 @@
 
 ---
 
-## 6. Headless Test Invariants (`bun test`)
-41 tests across 14 suites covering all 17 core engine invariants (Addressing & Memory 1–3, Dirty Tracking 4–7, Meshing & Lighting 8–12, Physics & Gameplay AI 13–17), pre-linguistic communication & composure, physicalized organic+lithic crafting, opaque nutrition & psychological variety, autonomous winter survival & social-graph divergence, micro-climate & Paleolithic construction/decay, determinism, and zero-graphics-import enforcement in `src/sim/`.
+## 6. Diploid Genetics, 64-Slot Recycling, Life Stages & Patrilocal Exogamy
+- **64-Slot Internal Cap + Unlimited Turnover (`src/sim/entities/pool.ts`, `src/sim/social/graph.ts`):** Only local `Faction.Band` and `Faction.Outcast` humans consume one of the `MAX_HUMANS = 64` internal `SocialGraph` slots (`16 KB`). Departed/dead slots recycle via `freeHumanIndices` + `clearHumanSlot()`, while permanent `lineageId` records persist in `pool.genealogy`.
+- **16-Locus Diploid Genetics (`src/sim/entities/genetics.ts`):** `Uint8Array(32)` per human, Mendelian recombination with 3% mutation drift, projecting directly onto `composure`, `perceptiveness`, temperament biases, `coldResilienceC`, `peakStaminaMult`, and `toxinResistance`, with homozygosity-based `inbreedingLoad` penalties.
+- **Compressed Playable Life Stages & Fertility (`src/sim/entities/reproduction.ts`):** `Infant` (1 season) → `Child` (2 seasons, hearth-observation skill learning) → `Adult` (8 seasons) → `Elder` (4+ seasons, mentorship + gradual senescence past 15 seasons). Conception requires `fatReserves >= 950 && lipidPool >= 300`.
+- **Tribe-Level External Relations & Patrilocal Exogamy (`src/sim/social/tribes.ts`):** External tribes (`Riverfolk`, `Ridgeclan`, `Northsteppe`) are tracked at the tribe level (`disposition`, `fear`, `exogamyTies`) with zero internal `SocialGraph` slot overhead (`humanIndex = -1` for `Warband` and `Suitor`). Outbound unmarried band males depart off-map for 2–4 seasons and return with an outbred foreign wife; inbound foreign suitors perform bride-service labor until an unmarried band woman departs with them — or are expelled via `expel_suitor` (`disposition -= 25`).
+
+---
+
+## 7. Headless Test Invariants (`bun test`)
+45 tests across 15 suites covering all 17 core engine invariants (Addressing & Memory 1–3, Dirty Tracking 4–7, Meshing & Lighting 8–12, Physics & Gameplay AI 13–17), pre-linguistic communication & composure, physicalized organic+lithic crafting, opaque nutrition & psychological variety, autonomous winter survival & social-graph divergence, micro-climate & Paleolithic construction/decay, diploid genetics & 64-slot recycling, life-stage aging & patrilocal exogamy, determinism, and zero-graphics-import enforcement in `src/sim/`.
+

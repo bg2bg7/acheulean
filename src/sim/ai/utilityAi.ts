@@ -4,6 +4,7 @@ import {
   ActorState,
   ControllerKind,
   Faction,
+  LifeStage,
   Species,
   isHerbivore,
   type ActorRecord,
@@ -44,6 +45,10 @@ import {
   takeFromStorage,
   type MemoryStore,
 } from "../social/memory.ts";
+import {
+  recordSuitorBrideService,
+  type TribeSystemState,
+} from "../social/tribes.ts";
 import type { WorldBuffers } from "../world/buffers.ts";
 import type { ChunkTracker } from "../world/chunks.ts";
 import { buildStructure, repairStructure } from "../world/construction.ts";
@@ -108,6 +113,7 @@ export interface AutonomousAiContext {
   readonly huntSquads: HuntSquad[];
   readonly campCenter: { x: number; y: number; z: number };
   readonly metrics: BandSurvivalMetrics;
+  readonly tribes?: TribeSystemState;
   readonly consumeHeldFood: (actorId: number, slot?: EquipSlot) => unknown;
 }
 
@@ -141,7 +147,7 @@ export function stepHominidUtilityAi(
     if (
       !actor.alive ||
       actor.species !== Species.Human ||
-      actor.faction !== Faction.Band ||
+      (actor.faction !== Faction.Band && actor.faction !== Faction.Suitor) ||
       actor.controller === ControllerKind.Player ||
       inSquad.has(actor.id)
     ) {
@@ -483,6 +489,63 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
         }
       }
     }
+
+    // G. Child hearth-observation learning from skilled Adults & Elders
+    if (actor.lifeStage === LifeStage.Child && primaryHearth?.lit && prng.chance(0.25)) {
+      const mentor = bandHumans.find(
+        (m) =>
+          m.id !== id &&
+          (m.lifeStage === LifeStage.Adult || m.lifeStage === LifeStage.Elder) &&
+          Math.hypot(pool.x[m.id]! - pool.x[id]!, pool.z[m.id]! - pool.z[id]!) <= 10,
+      );
+      if (mentor) {
+        const boost = mentor.lifeStage === LifeStage.Elder ? 1.5 : 1.0;
+        if (mentor.skills.foraging > actor.skills.foraging) gainSkill(actor.skills, "foraging", boost);
+        if (mentor.skills.firecraft > actor.skills.firecraft) gainSkill(actor.skills, "firecraft", boost);
+        if (mentor.skills.foodPrep > actor.skills.foodPrep) gainSkill(actor.skills, "foodPrep", boost);
+      }
+    }
+  }
+
+  // 2b. Visiting foreign male Suitors perform bride-service labor alongside the Band
+  if (ctx.tribes) {
+    const suitors: ActorRecord[] = [];
+    for (const a of pool.records.values()) {
+      if (a.alive && a.species === Species.Human && a.faction === Faction.Suitor) {
+        suitors.push(a);
+      }
+    }
+    for (const suitor of suitors) {
+      let laborCredited = 0;
+      // Tend hearth fuel
+      if (primaryHearth && primaryHearth.lit && primaryHearth.fuelTicks < 1600 && harvestWoodFuel(resources)) {
+        primaryHearth.fuelTicks += 1200;
+        metrics.hearthTends++;
+        laborCredited += 10;
+      } else if (!night && commonsCache && prng.chance(0.45)) {
+        // Forage food directly into BAND_COMMONS
+        const found = forageSeasonalFood(resources, items, prng, clock.season, suitor.id, suitor.skills.foraging, false, false);
+        if (found) {
+          const prepared = prepareHeldFoodIfNeeded(found, primaryHearth?.lit ?? false, items, suitor, metrics);
+          prepared.ownerId = BAND_COMMONS_OWNER;
+          depositToStorage(commonsCache, suitor.id, prepared);
+          laborCredited += 8;
+        }
+      } else {
+        // Repair degrading camp structures
+        for (const rec of overlays.structures.values()) {
+          if (rec.integrity < 160 && repairStructure(overlays, rec.x, rec.y, rec.z, clock.tick)) {
+            metrics.structuresRepaired++;
+            laborCredited += 10;
+            break;
+          }
+        }
+      }
+
+      if (laborCredited > 0) {
+        recordSuitorBrideService(pool, social, ctx.tribes, suitor.id, laborCredited, clock.tick);
+      }
+    }
   }
 
   // 3. Autonomous HuntSquad recruitment when band food is scarce or in Autumn/Winter
@@ -503,12 +566,12 @@ export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
       }
     }
     if (prey) {
-      // Find a bold initiator who can recruit >= 2 willing trusted bandmates (affinity + kinship >= 5)
+      // Find a bold adult initiator who can recruit >= 2 willing trusted adult bandmates (affinity + kinship >= 5)
       for (const leader of bandHumans) {
-        if (leader.personality.boldness < 35) continue;
+        if (leader.lifeStage !== LifeStage.Adult || leader.personality.boldness < 35) continue;
         const recruits: number[] = [leader.id];
         for (const peer of bandHumans) {
-          if (peer.id === leader.id || peer.controller === ControllerKind.Player) continue;
+          if (peer.id === leader.id || peer.controller === ControllerKind.Player || peer.lifeStage !== LifeStage.Adult) continue;
           const trust =
             getAffinity(social, peer.humanIndex, leader.humanIndex) +
             getKinship(social, peer.humanIndex, leader.humanIndex);
