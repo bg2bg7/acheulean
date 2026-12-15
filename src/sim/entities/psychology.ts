@@ -63,6 +63,7 @@ export function recordSensoryConsumption(
   typeId: ItemTypeId,
   tick: number,
   nearLitHearthWithTrustedPeer: boolean,
+  preferredFamilies?: readonly FoodFamily[],
 ): MealPsychologicalOutcome {
   const profile = getFoodProfile(typeId);
   if (!profile || !profile.edible) {
@@ -113,14 +114,16 @@ export function recordSensoryConsumption(
     psych.monotony = Math.min(100, psych.monotony + 10 + exactRepeats * 3);
   }
 
-  // Supernormal hedonic reward (honey sweetness, fatty marrow, smoke aroma, fermented intoxicant)
+  // Supernormal hedonic reward + personal food preference match
   const s = profile.sensory;
+  const prefBonus = preferredFamilies && preferredFamilies.includes(profile.family) ? 6 : 0;
   const supernormalBonus =
     s.sweetness * 1.3 +
     s.savoryFat * 0.8 +
     s.aromaSmoke * 0.45 +
     s.crunch * 0.25 +
-    s.intoxicant * 1.8;
+    s.intoxicant * 1.8 +
+    prefBonus;
 
   if (s.intoxicant > 0) {
     psych.intoxication = Math.min(100, psych.intoxication + s.intoxicant * 4);

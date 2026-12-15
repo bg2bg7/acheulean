@@ -8,7 +8,8 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "bun x tsc --noEmit",
-    "sim": "bun run src/cli/run.ts"
+    "sim": "bun run src/cli/run.ts",
+    "soak": "bun run src/cli/soak.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

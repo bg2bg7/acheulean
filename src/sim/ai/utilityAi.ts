@@ -1,18 +1,106 @@
-import { isNight, type WorldClockState } from "../clock.ts";
+import { Season, isLeanSeason, isNight, type WorldClockState } from "../clock.ts";
+import { CravingCue, evaluateSomaticReport } from "../entities/nutrition.ts";
 import {
   ActorState,
   ControllerKind,
   Faction,
   Species,
+  isHerbivore,
+  type ActorRecord,
   type EntityPool,
 } from "../entities/pool.ts";
-import type { HuntSquad } from "../fauna/huntSquad.ts";
-import { getSprintSpeedMultiplier } from "../items/inventory.ts";
-import type { WorldOverlays } from "../world/overlays.ts";
+import { gainSkill } from "../entities/traits.ts";
+import { createHuntSquad, type HuntSquad } from "../fauna/huntSquad.ts";
+import {
+  attemptRelightHearth,
+  breakdownCarcassQuarter,
+  fieldDressCarcass,
+} from "../items/crafting.ts";
+import { isEdibleFood } from "../items/food.ts";
+import { equipItem, getSprintSpeedMultiplier } from "../items/inventory.ts";
+import {
+  BAND_COMMONS_OWNER,
+  EquipSlot,
+  ItemIdAllocator,
+  ItemTypeId,
+  type ItemInstance,
+} from "../items/types.ts";
+import type { SeededPRNG } from "../prng.ts";
+import {
+  applyHearthTendingGratitude,
+  applyHuntBonding,
+  findBondedBuddy,
+  giftItemWithBonding,
+} from "../social/bonding.ts";
+import {
+  CommToken,
+  emitProtoUtterance,
+  type CommunicationBus,
+} from "../social/communication.ts";
+import { getAffinity, getKinship, type SocialGraph } from "../social/graph.ts";
+import {
+  depositToStorage,
+  takeFromStorage,
+  type MemoryStore,
+} from "../social/memory.ts";
+import type { WorldBuffers } from "../world/buffers.ts";
+import type { ChunkTracker } from "../world/chunks.ts";
+import type { HearthNode, StorageNode, WorldOverlays } from "../world/overlays.ts";
+import {
+  forageSeasonalFood,
+  harvestWoodFuel,
+  type ValleyResourceEcology,
+} from "../world/resources.ts";
+
+export interface BandSurvivalMetrics {
+  huntsInitiated: number;
+  huntsCompleted: number;
+  sharesCount: number;
+  theftsCount: number;
+  hearthTends: number;
+  hearthRelights: number;
+  foodsPrepared: number;
+  garmentsCrafted: number;
+  hearthLitTicks: number;
+  totalTicks: number;
+}
+
+export function createBandSurvivalMetrics(): BandSurvivalMetrics {
+  return {
+    huntsInitiated: 0,
+    huntsCompleted: 0,
+    sharesCount: 0,
+    theftsCount: 0,
+    hearthTends: 0,
+    hearthRelights: 0,
+    foodsPrepared: 0,
+    garmentsCrafted: 0,
+    hearthLitTicks: 0,
+    totalTicks: 0,
+  };
+}
+
+export interface AutonomousAiContext {
+  readonly buffers: WorldBuffers;
+  readonly chunks: ChunkTracker;
+  readonly pool: EntityPool;
+  readonly clock: WorldClockState;
+  readonly overlays: WorldOverlays;
+  readonly resources: ValleyResourceEcology;
+  readonly items: ItemIdAllocator;
+  readonly social: SocialGraph;
+  readonly memories: MemoryStore;
+  readonly comms: CommunicationBus;
+  readonly prng: SeededPRNG;
+  readonly huntSquads: HuntSquad[];
+  readonly campCenter: { x: number; y: number; z: number };
+  readonly metrics: BandSurvivalMetrics;
+  readonly consumeHeldFood: (actorId: number, slot?: EquipSlot) => unknown;
+}
 
 /**
- * Utility AI for autonomous Band humans not currently controlled by the player
- * or assigned to an active HuntSquad.
+ * 20 Hz movement steering for autonomous Band humans not currently controlled
+ * by a player or assigned to an active HuntSquad.
  */
 export function stepHominidUtilityAi(
   pool: EntityPool,
@@ -26,7 +114,6 @@ export function stepHominidUtilityAi(
     for (const m of s.members) inSquad.add(m.entityId);
   }
 
-  // Locate primary lit hearth
   let litHearth: { x: number; z: number } | null = null;
   for (const h of overlays.hearths.values()) {
     if (h.lit) {
@@ -51,52 +138,379 @@ export function stepHominidUtilityAi(
     const id = actor.id;
     const coldNeed = Math.max(0, 36.8 - pool.bodyTempC[id]!) * 40 + (night ? 35 : 0);
     const campNeed = 15;
-
     const speed = 3.6 * getSprintSpeedMultiplier(actor.inventory);
 
     if (litHearth && coldNeed >= campNeed) {
       actor.state = ActorState.WarmByHearth;
-      const dx = litHearth.x - pool.x[id]!;
-      const dz = litHearth.z - pool.z[id]!;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 3.2) {
-        pool.vx[id] = (dx / dist) * speed;
-        pool.vz[id] = (dz / dist) * speed;
-        pool.yaw[id] = Math.atan2(dz, dx);
-      } else {
-        pool.vx[id] = 0;
-        pool.vz[id] = 0;
-      }
+      steerToward(pool, id, litHearth.x, litHearth.z, 3.2, speed);
     } else if (!night && actor.foodPsych.monotony >= 60) {
       // Chronic monotony pushes AI hominids to range further from camp seeking novel foods
       actor.state = ActorState.Forage;
-      const angle = (actor.id * 2.39996) % (Math.PI * 2); // Deterministic golden-angle heading
-      const targetX = campCenter.x + Math.cos(angle) * 42;
-      const targetZ = campCenter.z + Math.sin(angle) * 42;
-      const dx = targetX - pool.x[id]!;
-      const dz = targetZ - pool.z[id]!;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 2.0) {
-        pool.vx[id] = (dx / dist) * speed;
-        pool.vz[id] = (dz / dist) * speed;
-        pool.yaw[id] = Math.atan2(dz, dx);
+      // Bonded pair-foraging: stick near buddy if one is also out foraging
+      const buddy = actor.buddyEntityId > 0 ? pool.records.get(actor.buddyEntityId) : undefined;
+      if (buddy && buddy.alive && buddy.state === ActorState.Forage && buddy.id < actor.id) {
+        steerToward(pool, id, pool.x[buddy.id]!, pool.z[buddy.id]!, 2.2, speed);
       } else {
-        pool.vx[id] = 0;
-        pool.vz[id] = 0;
+        const angle = (actor.id * 2.39996) % (Math.PI * 2);
+        const targetX = campCenter.x + Math.cos(angle) * 42;
+        const targetZ = campCenter.z + Math.sin(angle) * 42;
+        steerToward(pool, id, targetX, targetZ, 2.0, speed);
       }
     } else {
       actor.state = ActorState.Idle;
-      const dx = campCenter.x - pool.x[id]!;
-      const dz = campCenter.z - pool.z[id]!;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 14) {
-        pool.vx[id] = (dx / dist) * speed;
-        pool.vz[id] = (dz / dist) * speed;
-        pool.yaw[id] = Math.atan2(dz, dx);
-      } else {
-        pool.vx[id] = 0;
-        pool.vz[id] = 0;
+      steerToward(pool, id, campCenter.x, campCenter.z, 14, speed);
+    }
+  }
+}
+
+function steerToward(
+  pool: EntityPool,
+  id: number,
+  tx: number,
+  tz: number,
+  stopDist: number,
+  speed: number,
+): void {
+  const dx = tx - pool.x[id]!;
+  const dz = tz - pool.z[id]!;
+  const dist = Math.hypot(dx, dz);
+  if (dist > stopDist) {
+    pool.vx[id] = (dx / dist) * speed;
+    pool.vz[id] = (dz / dist) * speed;
+    pool.yaw[id] = Math.atan2(dz, dx);
+  } else {
+    pool.vx[id] = 0;
+    pool.vz[id] = 0;
+  }
+}
+
+/**
+ * 1 Hz closed-loop autonomous Band survival decisions:
+ * hearth tending/relighting, eating/sharing/pilfering, seasonal foraging & preservation,
+ * winter hide clothing crafting, carcass breakdown, autonomous HuntSquad recruitment,
+ * and nightly hearth grooming.
+ */
+export function stepAutonomousBandDecisions(ctx: AutonomousAiContext): void {
+  const { pool, clock, overlays, resources, items, social, memories, comms, prng, metrics } = ctx;
+
+  // Locate primary hearth & communal cache
+  let primaryHearth: HearthNode | null = null;
+  for (const h of overlays.hearths.values()) {
+    primaryHearth = h;
+    break;
+  }
+  let commonsCache: StorageNode | null = null;
+  for (const s of overlays.storageNodes.values()) {
+    if (s.ownerId === BAND_COMMONS_OWNER) {
+      commonsCache = s;
+      break;
+    }
+  }
+
+  const bandHumans: ActorRecord[] = [];
+  for (const a of pool.records.values()) {
+    if (a.alive && a.species === Species.Human && a.faction === Faction.Band) {
+      bandHumans.push(a);
+    }
+  }
+  if (bandHumans.length === 0) return;
+
+  const night = isNight(clock);
+  const lean = isLeanSeason(clock);
+
+  // 1. Butcher any unbutchered dead herbivores and reward squadmates
+  for (const carcass of pool.records.values()) {
+    if (!carcass.alive && isHerbivore(carcass.species) && !carcass.butchered) {
+      carcass.butchered = true;
+      metrics.huntsCompleted++;
+
+      // Find nearest living band hunters to credit bonding & breakdown
+      const nearbyHunters = bandHumans
+        .filter((h) => Math.hypot(pool.x[h.id]! - pool.x[carcass.id]!, pool.z[h.id]! - pool.z[carcass.id]!) < 45)
+        .slice(0, 4);
+      if (nearbyHunters.length >= 2) {
+        applyHuntBonding(pool, social, nearbyHunters.map((h) => h.id));
+      }
+
+      const butcher = nearbyHunters[0] ?? bandHumans[0]!;
+      const quarters = fieldDressCarcass(items, butcher.id, BAND_COMMONS_OWNER, carcass.quartersYield);
+      for (const q of quarters) {
+        const owner = butcher.personality.generosity >= 40 ? BAND_COMMONS_OWNER : butcher.id;
+        const parts = breakdownCarcassQuarter(items, q, butcher.id, owner, true, butcher.skills.foodPrep);
+        for (const p of parts) {
+          if (commonsCache) {
+            // Preserve/smoke meat & wrap marrow bones in Autumn/Winter when hearth is lit
+            if (p.typeId === ItemTypeId.RawMeat && primaryHearth?.lit) {
+              const cookedType = lean ? ItemTypeId.SmokedMeat : ItemTypeId.CookedMeat;
+              depositToStorage(commonsCache, butcher.id, items.create(cookedType, owner, butcher.id));
+              metrics.foodsPrepared++;
+            } else if (p.typeId === ItemTypeId.MarrowBone) {
+              const boneType = lean ? ItemTypeId.WrappedMarrowBone : ItemTypeId.CrackedMarrow;
+              depositToStorage(commonsCache, butcher.id, items.create(boneType, owner, butcher.id));
+              metrics.foodsPrepared++;
+            } else {
+              depositToStorage(commonsCache, butcher.id, p);
+            }
+          }
+        }
+      }
+      gainSkill(butcher.skills, "hunting", 3);
+      gainSkill(butcher.skills, "foodPrep", 2);
+    }
+  }
+
+  // 2. Per-actor autonomous survival loop (AI humans only)
+  for (const actor of bandHumans) {
+    if (actor.controller === ControllerKind.Player) continue;
+    const id = actor.id;
+
+    // Refresh bonded pair-foraging buddy
+    actor.buddyEntityId = findBondedBuddy(pool, social, id);
+
+    // A. Hearth relighting & fuel tending (requires communal generosity AND reciprocal trust — fractious bands shirk!)
+    if (primaryHearth) {
+      let incomingSum = 0;
+      let peerCount = 0;
+      for (const p of bandHumans) {
+        if (p.id !== id) {
+          incomingSum += getAffinity(social, p.humanIndex, actor.humanIndex);
+          peerCount++;
+        }
+      }
+      const meanIncoming = peerCount > 0 ? incomingSum / peerCount : 0;
+      const willingForCommunalFire =
+        (actor.personality.generosity >= 45 && meanIncoming >= -5) ||
+        (meanIncoming >= 15 && actor.personality.generosity >= 30);
+
+      if (!primaryHearth.lit) {
+        if (willingForCommunalFire && harvestWoodFuel(resources)) {
+          if (attemptRelightHearth(ctx.buffers, ctx.chunks, primaryHearth, actor.skills.firecraft, clock.ambientTempC, prng, 1800)) {
+            gainSkill(actor.skills, "firecraft", 4);
+            applyHearthTendingGratitude(pool, social, id, primaryHearth.x, primaryHearth.z);
+            metrics.hearthRelights++;
+          }
+        }
+      } else if (primaryHearth.fuelTicks < 1400 && willingForCommunalFire) {
+        const dutyChance = (actor.personality.generosity + actor.skills.firecraft) / 360;
+        if (prng.chance(dutyChance) && harvestWoodFuel(resources)) {
+          primaryHearth.fuelTicks += 1400;
+          gainSkill(actor.skills, "firecraft", 1.5);
+          applyHearthTendingGratitude(pool, social, id, primaryHearth.x, primaryHearth.z);
+          metrics.hearthTends++;
+        }
+      }
+    }
+
+    // B. Eating when hungry or craving fat/fresh nutrients
+    const somatic = evaluateSomaticReport(actor.nutrition, pool.bodyTempC[id]!);
+    const hungry =
+      actor.nutrition.shortEnergy < 1150 ||
+      somatic.craving === CravingCue.CravingFat ||
+      somatic.craving === CravingCue.CravingFresh;
+
+    if (hungry && commonsCache && commonsCache.items.length > 0) {
+      const meal = selectBestMealFromCache(commonsCache, actor, somatic.craving);
+      if (meal) {
+        const isOwnedByOther = meal.ownerId !== BAND_COMMONS_OWNER && meal.ownerId !== id;
+        if (!isOwnedByOther || actor.personality.generosity < 38 || actor.stress > 55) {
+          const taken = takeFromStorage(
+            ctx.buffers,
+            pool,
+            social,
+            memories,
+            commonsCache,
+            id,
+            meal.itemId,
+            clock.tick,
+          );
+          if (taken.isTheft) metrics.theftsCount++;
+          if (taken.item) {
+            const prepared = prepareHeldFoodIfNeeded(taken.item, primaryHearth?.lit ?? false, items, actor, metrics);
+            actor.inventory.slots[EquipSlot.OffHand] = prepared;
+            ctx.consumeHeldFood(id, EquipSlot.OffHand);
+          }
+        }
+      }
+    }
+
+    // C. Winter hide clothing crafting (when hides sit in camp cache and actor lacks insulation)
+    if (lean && commonsCache) {
+      const missingSlot =
+        !actor.inventory.slots[EquipSlot.Torso] ? EquipSlot.Torso :
+        !actor.inventory.slots[EquipSlot.Head] ? EquipSlot.Head :
+        !actor.inventory.slots[EquipSlot.Legs] ? EquipSlot.Legs :
+        null;
+      if (missingSlot !== null) {
+        const hideIdx = commonsCache.items.findIndex((it) => it.typeId === ItemTypeId.RawHide || it.typeId === ItemTypeId.CuredHide);
+        if (hideIdx !== -1) {
+          commonsCache.items.splice(hideIdx, 1);
+          const garmentType =
+            missingSlot === EquipSlot.Head ? ItemTypeId.HideHood :
+            missingSlot === EquipSlot.Legs ? ItemTypeId.HideLeggings :
+            ItemTypeId.FurTunic;
+          const garment = items.create(garmentType, id, id);
+          equipItem(actor.inventory, missingSlot, garment);
+          gainSkill(actor.skills, "foodPrep", 2);
+          metrics.garmentsCrafted++;
+        }
+      }
+    }
+
+    // D. Daytime seasonal foraging, preparation, sharing/gifting, and caching
+    if (!night) {
+      const hasDiggingStick = actor.inventory.slots[EquipSlot.MainHand]?.typeId === ItemTypeId.DiggingStick;
+      const hasTorch = actor.inventory.slots[EquipSlot.OffHand]?.typeId === ItemTypeId.Torch;
+      if (prng.chance(0.32)) {
+        const found = forageSeasonalFood(
+          resources,
+          items,
+          prng,
+          clock.season,
+          id,
+          actor.skills.foraging,
+          hasDiggingStick,
+          hasTorch,
+        );
+        if (found) {
+          gainSkill(actor.skills, "foraging", 1.2);
+          const prepared = prepareHeldFoodIfNeeded(found, primaryHearth?.lit ?? false, items, actor, metrics);
+
+          // Generous hominids share/gift directly to a hungry peer or deposit to BAND_COMMONS
+          const hungryPeer = bandHumans.find(
+            (p) => p.id !== id && p.nutrition.shortEnergy < 1200,
+          );
+          if (hungryPeer && actor.personality.generosity >= 45) {
+            const peerSomatic = evaluateSomaticReport(hungryPeer.nutrition, pool.bodyTempC[hungryPeer.id]!);
+            const matchesCraving = peerSomatic.craving !== CravingCue.None;
+            giftItemWithBonding(pool, social, id, hungryPeer.id, prepared, matchesCraving);
+            hungryPeer.inventory.slots[EquipSlot.OffHand] = prepared;
+            ctx.consumeHeldFood(hungryPeer.id, EquipSlot.OffHand);
+            metrics.sharesCount++;
+          } else if (commonsCache) {
+            prepared.ownerId = actor.personality.generosity >= 42 ? BAND_COMMONS_OWNER : id;
+            depositToStorage(commonsCache, id, prepared);
+            if (prepared.ownerId === BAND_COMMONS_OWNER) {
+              actor.laborContribution += 2;
+            }
+          }
+        }
+      }
+    }
+
+    // E. Nightly hearth grooming (builds strong positive bonds for sociable bands)
+    if (night && primaryHearth?.lit && actor.personality.sociability >= 42 && prng.chance(0.18)) {
+      const partner = bandHumans.find(
+        (p) =>
+          p.id !== id &&
+          getAffinity(social, actor.humanIndex, p.humanIndex) >= -5 &&
+          Math.hypot(pool.x[p.id]! - primaryHearth!.x, pool.z[p.id]! - primaryHearth!.z) <= 8,
+      );
+      if (partner) {
+        emitProtoUtterance(comms, ctx.buffers, pool, social, memories, id, [CommToken.Groom, CommToken.Self], clock.tick, partner.id);
       }
     }
   }
+
+  // 3. Autonomous HuntSquad recruitment when band food is scarce or in Autumn/Winter
+  const edibleInCache = commonsCache
+    ? commonsCache.items.filter((it) => isEdibleFood(it.typeId) || it.typeId === ItemTypeId.WrappedMarrowBone).length
+    : 0;
+
+  if (ctx.huntSquads.length === 0 && !night && (edibleInCache < bandHumans.length * 2 || lean)) {
+    let prey: ActorRecord | null = null;
+    for (const a of pool.records.values()) {
+      if (a.alive && isHerbivore(a.species)) {
+        prey = a;
+        break;
+      }
+    }
+    if (prey) {
+      // Find a bold initiator who can recruit >= 2 willing trusted bandmates (affinity + kinship >= 5)
+      for (const leader of bandHumans) {
+        if (leader.personality.boldness < 35) continue;
+        const recruits: number[] = [leader.id];
+        for (const peer of bandHumans) {
+          if (peer.id === leader.id || peer.controller === ControllerKind.Player) continue;
+          const trust =
+            getAffinity(social, peer.humanIndex, leader.humanIndex) +
+            getKinship(social, peer.humanIndex, leader.humanIndex);
+          if (trust >= 5 && peer.personality.boldness >= 25) {
+            recruits.push(peer.id);
+            if (recruits.length >= 4) break;
+          }
+        }
+        if (recruits.length >= 3) {
+          ctx.huntSquads.push(createHuntSquad(pool, clock, prey.id, recruits));
+          metrics.huntsInitiated++;
+          break;
+        }
+      }
+    }
+  }
+}
+
+function selectBestMealFromCache(
+  cache: Readonly<StorageNode>,
+  actor: Readonly<ActorRecord>,
+  craving: CravingCue,
+): ItemInstance | null {
+  let best: ItemInstance | null = null;
+  let bestScore = -1e9;
+
+  for (const item of cache.items) {
+    const canCrack = item.typeId === ItemTypeId.WrappedMarrowBone || item.typeId === ItemTypeId.MarrowBone || item.typeId === ItemTypeId.WildNuts;
+    if (!isEdibleFood(item.typeId) && !canCrack) continue;
+
+    let score = item.durability * 0.2;
+    if (item.ownerId === BAND_COMMONS_OWNER || item.ownerId === actor.id) score += 25;
+    if (craving === CravingCue.CravingFat && (item.typeId === ItemTypeId.CrackedMarrow || item.typeId === ItemTypeId.WrappedMarrowBone || item.typeId === ItemTypeId.CrackedNuts)) {
+      score += 50;
+    }
+    if (craving === CravingCue.CravingFresh && (item.typeId === ItemTypeId.Berries || item.typeId === ItemTypeId.PitRoastedTuber)) {
+      score += 40;
+    }
+    if (item.typeId === ItemTypeId.CookedMeat || item.typeId === ItemTypeId.SmokedMeat || item.typeId === ItemTypeId.PitRoastedTuber) {
+      score += 20;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return best;
+}
+
+function prepareHeldFoodIfNeeded(
+  item: ItemInstance,
+  hearthLit: boolean,
+  allocator: ItemIdAllocator,
+  actor: ActorRecord,
+  metrics: BandSurvivalMetrics,
+): ItemInstance {
+  if (item.typeId === ItemTypeId.MarrowBone || item.typeId === ItemTypeId.WrappedMarrowBone) {
+    metrics.foodsPrepared++;
+    gainSkill(actor.skills, "foodPrep", 1);
+    return allocator.create(ItemTypeId.CrackedMarrow, item.ownerId, actor.id, item.durability);
+  }
+  if (item.typeId === ItemTypeId.WildNuts) {
+    metrics.foodsPrepared++;
+    gainSkill(actor.skills, "foodPrep", 0.5);
+    return allocator.create(ItemTypeId.CrackedNuts, item.ownerId, actor.id, item.durability);
+  }
+  if (hearthLit && item.typeId === ItemTypeId.RawTuber) {
+    metrics.foodsPrepared++;
+    gainSkill(actor.skills, "foodPrep", 1);
+    return allocator.create(ItemTypeId.PitRoastedTuber, item.ownerId, actor.id, 255);
+  }
+  if (hearthLit && item.typeId === ItemTypeId.RawMeat) {
+    metrics.foodsPrepared++;
+    gainSkill(actor.skills, "foodPrep", 1);
+    return allocator.create(ItemTypeId.CookedMeat, item.ownerId, actor.id, 255);
+  }
+  if (hearthLit && item.typeId === ItemTypeId.RawFish) {
+    metrics.foodsPrepared++;
+    gainSkill(actor.skills, "foodPrep", 1);
+    return allocator.create(ItemTypeId.SmokedFish, item.ownerId, actor.id, 255);
+  }
+  return item;
 }

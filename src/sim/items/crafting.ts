@@ -1,6 +1,14 @@
 import { BlockId } from "../blocks.ts";
+import type { SeededPRNG } from "../prng.ts";
 import { getBlockId, inBounds, voxelIndex, type WorldBuffers } from "../world/buffers.ts";
-import { CraftProcessKind, type WorldCraftProcess, type WorldOverlays } from "../world/overlays.ts";
+import type { ChunkTracker } from "../world/chunks.ts";
+import { setVoxelAndRelight } from "../world/lighting.ts";
+import {
+  CraftProcessKind,
+  type HearthNode,
+  type WorldCraftProcess,
+  type WorldOverlays,
+} from "../world/overlays.ts";
 import type { PhysicalInventory } from "./inventory.ts";
 import {
   EquipSlot,
@@ -20,12 +28,13 @@ export interface TwoHandCraftResult {
 /**
  * Pure physicalized two-hand crafting (MainHand + OffHand) — zero abstract crafting menus.
  * Supports lithic knapping (hard-hammer & soft-hammer antler billet), organic cordage/weaving,
- * bone/antler stitching, and resin/sinew hafting.
+ * bone/antler stitching, resin/sinew hafting, marrow wrapping, torches, and digging sticks.
  */
 export function performTwoHandCraft(
   allocator: ItemIdAllocator,
   inv: PhysicalInventory,
   crafterId: number,
+  desiredHideSlot: EquipSlot = EquipSlot.Torso,
 ): TwoHandCraftResult {
   const main = inv.slots[EquipSlot.MainHand] ?? null;
   const off = inv.slots[EquipSlot.OffHand] ?? null;
@@ -83,12 +92,17 @@ export function performTwoHandCraft(
     return { ok: true, action: "haft_spear", primaryResult: flintSpear, byproduct: null };
   }
 
-  // 5. Hide working: BoneAwl (MainHand) stitches CuredHide (OffHand) -> FurTunic
+  // 5. Hide working: BoneAwl (MainHand) stitches CuredHide (OffHand) -> FurTunic / HideHood / HideLeggings / LeatherWraps
   if (main.typeId === ItemTypeId.BoneAwl && off.typeId === ItemTypeId.CuredHide) {
-    const tunic = allocator.create(ItemTypeId.FurTunic, crafterId, crafterId);
+    const garmentType =
+      desiredHideSlot === EquipSlot.Head ? ItemTypeId.HideHood :
+      desiredHideSlot === EquipSlot.Legs ? ItemTypeId.HideLeggings :
+      desiredHideSlot === EquipSlot.Feet ? ItemTypeId.LeatherWraps :
+      ItemTypeId.FurTunic;
+    const garment = allocator.create(garmentType, crafterId, crafterId);
     main.durability = Math.max(1, main.durability - 10);
-    inv.slots[EquipSlot.OffHand] = tunic;
-    return { ok: true, action: "stitch_tunic", primaryResult: tunic, byproduct: null };
+    inv.slots[EquipSlot.OffHand] = garment;
+    return { ok: true, action: "stitch_hide_garment", primaryResult: garment, byproduct: null };
   }
 
   // 6. Basketry: BarkStrip + Cordage -> WovenBasket
@@ -131,6 +145,39 @@ export function performTwoHandCraft(
     main.durability = Math.max(1, main.durability - 2);
     inv.slots[EquipSlot.OffHand] = nuts;
     return { ok: true, action: "crack_nuts", primaryResult: nuts, byproduct: null };
+  }
+
+  // 10. Torch assembly: WoodShaft + PineResin (or PitchAdhesive) -> Torch
+  if (
+    (main.typeId === ItemTypeId.WoodShaft && (off.typeId === ItemTypeId.PineResin || off.typeId === ItemTypeId.PitchAdhesive)) ||
+    (off.typeId === ItemTypeId.WoodShaft && (main.typeId === ItemTypeId.PineResin || main.typeId === ItemTypeId.PitchAdhesive))
+  ) {
+    const torch = allocator.create(ItemTypeId.Torch, crafterId, crafterId);
+    inv.slots[EquipSlot.MainHand] = torch;
+    inv.slots[EquipSlot.OffHand] = null;
+    return { ok: true, action: "make_torch", primaryResult: torch, byproduct: null };
+  }
+
+  // 11. Digging stick: WoodShaft + FlintShard -> DiggingStick
+  if (
+    (main.typeId === ItemTypeId.WoodShaft && off.typeId === ItemTypeId.FlintShard) ||
+    (main.typeId === ItemTypeId.FlintShard && off.typeId === ItemTypeId.WoodShaft)
+  ) {
+    const stick = allocator.create(ItemTypeId.DiggingStick, crafterId, crafterId);
+    inv.slots[EquipSlot.MainHand] = stick;
+    inv.slots[EquipSlot.OffHand] = null;
+    return { ok: true, action: "make_digging_stick", primaryResult: stick, byproduct: null };
+  }
+
+  // 12. Grass cape: PlantFiber + Cordage -> GrassCape
+  if (
+    (main.typeId === ItemTypeId.PlantFiber && off.typeId === ItemTypeId.Cordage) ||
+    (main.typeId === ItemTypeId.Cordage && off.typeId === ItemTypeId.PlantFiber)
+  ) {
+    const cape = allocator.create(ItemTypeId.GrassCape, crafterId, crafterId);
+    inv.slots[EquipSlot.MainHand] = null;
+    inv.slots[EquipSlot.OffHand] = cape;
+    return { ok: true, action: "weave_grass_cape", primaryResult: cape, byproduct: null };
   }
 
   return { ok: false, action: "none", primaryResult: null, byproduct: null, reason: "no_physical_interaction" };
@@ -340,4 +387,55 @@ export function fieldDressCarcass(
     quarters.push(allocator.create(ItemTypeId.CarcassQuarter, ownerId, butcherId));
   }
   return quarters;
+}
+
+/**
+ * Physically breaks down a hauled CarcassQuarter at camp into RawMeat, MarrowBone,
+ * RawHide, Sinew, and (with a sharp stone tool or skill) a BoneAwl / AntlerBillet.
+ */
+export function breakdownCarcassQuarter(
+  allocator: ItemIdAllocator,
+  quarter: Readonly<ItemInstance>,
+  butcherId: number,
+  ownerId: number,
+  hasCuttingTool: boolean,
+  foodPrepSkill = 30,
+): ItemInstance[] {
+  if (quarter.typeId !== ItemTypeId.CarcassQuarter) return [];
+  const f = quarter.durability;
+  const out: ItemInstance[] = [
+    allocator.create(ItemTypeId.RawMeat, ownerId, butcherId, f),
+    allocator.create(ItemTypeId.MarrowBone, ownerId, butcherId, f),
+    allocator.create(ItemTypeId.RawHide, ownerId, butcherId, 255),
+    allocator.create(ItemTypeId.Sinew, ownerId, butcherId, 255),
+  ];
+  if (hasCuttingTool || foodPrepSkill >= 45) {
+    out.push(allocator.create(ItemTypeId.RawMeat, ownerId, butcherId, f));
+    out.push(allocator.create(ItemTypeId.BoneAwl, ownerId, butcherId, 220));
+  }
+  return out;
+}
+
+/**
+ * Attempts to relight an extinguished hearth by hand-drill/spark.
+ * Gated by firecraft skill and penalized by freezing ambient temperatures.
+ */
+export function attemptRelightHearth(
+  buffers: WorldBuffers,
+  chunks: ChunkTracker | null,
+  hearth: HearthNode,
+  firecraftSkill: number,
+  ambientTempC: number,
+  prng: SeededPRNG,
+  fuelTicks = 3000,
+): boolean {
+  if (hearth.lit) return true;
+  const coldPenalty = ambientTempC < 0 ? 0.22 : ambientTempC < 8 ? 0.08 : 0;
+  const chance = Math.max(0.08, Math.min(0.92, 0.22 + firecraftSkill * 0.007 - coldPenalty));
+  if (!prng.chance(chance)) return false;
+
+  hearth.lit = true;
+  hearth.fuelTicks = Math.max(hearth.fuelTicks, fuelTicks);
+  setVoxelAndRelight(buffers, chunks, hearth.x, hearth.y, hearth.z, BlockId.HearthLit);
+  return true;
 }

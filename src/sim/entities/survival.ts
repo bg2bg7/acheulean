@@ -79,8 +79,8 @@ export function stepSurvival(
 
       // Body temperature drift (lipid reserves slightly cushion cold)
       const lipidBuffer = Math.min(1.5, (actor.nutrition.lipidPool / 1000) * 1.5);
-      const targetTemp = nearLitHearth ? 37.0 : 37.0 - Math.max(0, coldDelta - lipidBuffer) * 0.15;
-      pool.bodyTempC[id] = pool.bodyTempC[id]! + (targetTemp - pool.bodyTempC[id]!) * 0.01;
+      const targetTemp = nearLitHearth ? 37.0 : 37.0 - Math.max(0, coldDelta - lipidBuffer) * 0.24;
+      pool.bodyTempC[id] = pool.bodyTempC[id]! + (targetTemp - pool.bodyTempC[id]!) * 0.025;
 
       clottingMult = getClottingMultiplier(actor.nutrition);
 
@@ -89,8 +89,11 @@ export function stepSurvival(
       }
 
       // Starvation or severe hypothermia drains health
-      if (pool.calories[id]! <= 0 || pool.bodyTempC[id]! < 33.5) {
-        pool.health[id] = Math.max(0, pool.health[id]! - 0.5 * TICK_DT);
+      if (pool.calories[id]! <= 0) {
+        pool.health[id] = Math.max(0, pool.health[id]! - 2.2 * TICK_DT);
+      }
+      if (pool.bodyTempC[id]! < 33.5) {
+        pool.health[id] = Math.max(0, pool.health[id]! - 3.0 * TICK_DT);
       }
 
       // Stamina recovery capped by hidden mineral/protein/rabbit-starvation state

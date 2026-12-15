@@ -1,4 +1,9 @@
-import { stepHominidUtilityAi } from "./ai/utilityAi.ts";
+import {
+  createBandSurvivalMetrics,
+  stepAutonomousBandDecisions,
+  stepHominidUtilityAi,
+  type BandSurvivalMetrics,
+} from "./ai/utilityAi.ts";
 import { BlockId } from "./blocks.ts";
 import {
   advanceClock,
@@ -27,6 +32,11 @@ import {
   type MealPsychologicalOutcome,
 } from "./entities/psychology.ts";
 import { stepSurvival } from "./entities/survival.ts";
+import {
+  rollFoodPreferences,
+  rollPersonality,
+  rollSkills,
+} from "./entities/traits.ts";
 import { stepFaunaEcology } from "./fauna/ecology.ts";
 import {
   createHuntSquad,
@@ -78,6 +88,11 @@ import type { ChunkTracker } from "./world/chunks.ts";
 import { setVoxelAndRelight } from "./world/lighting.ts";
 import { decayBloodDecals, type WorldOverlays } from "./world/overlays.ts";
 import {
+  createValleyResourceEcology,
+  stepResourceEcology,
+  type ValleyResourceEcology,
+} from "./world/resources.ts";
+import {
   createEmptyWorld,
   createFlatWorld,
   generateValleyWorld,
@@ -96,6 +111,10 @@ export interface SimulationOptions {
   flatFloorY?: number;
   useSharedArrayBuffer?: boolean;
   populateBand?: boolean;
+  ticksPerDay?: number;
+  daysPerSeason?: number;
+  /** Enable full autonomous 1 Hz band survival decisions (default true). */
+  enableAutonomousSurvival?: boolean;
 }
 
 /**
@@ -108,6 +127,7 @@ export class Simulation {
   readonly buffers: WorldBuffers;
   readonly chunks: ChunkTracker;
   readonly overlays: WorldOverlays;
+  readonly resources: ValleyResourceEcology;
   readonly pool: EntityPool;
   readonly items: ItemIdAllocator;
   readonly social: SocialGraph;
@@ -115,11 +135,13 @@ export class Simulation {
   readonly comms: CommunicationBus;
   readonly huntSquads: HuntSquad[] = [];
   readonly aggressors: AggressorState;
+  readonly metrics: BandSurvivalMetrics;
   readonly eventLog: SimulationEventLog[] = [];
   readonly campCenter: { x: number; y: number; z: number };
   readonly northCorridor: { x: number; y: number; z: number };
   readonly southCorridor: { x: number; y: number; z: number };
 
+  private readonly enableAutonomousSurvival: boolean;
   private actionQueue: ActionEnvelope[] = [];
   private readonly scratchBody: PhysicsBody = {
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, halfWidth: 0.3, height: 1.8, grounded: false,
@@ -128,7 +150,8 @@ export class Simulation {
   constructor(options: SimulationOptions = {}) {
     const seed = options.seed ?? 1337;
     this.prng = new SeededPRNG(seed);
-    this.clock = createWorldClock(this.prng);
+    this.clock = createWorldClock(this.prng, options.ticksPerDay, options.daysPerSeason);
+    this.enableAutonomousSurvival = options.enableAutonomousSurvival ?? true;
 
     let generated: GeneratedWorld;
     const mode = options.worldMode ?? "valley";
@@ -143,6 +166,7 @@ export class Simulation {
     this.buffers = generated.buffers;
     this.chunks = generated.chunks;
     this.overlays = generated.overlays;
+    this.resources = createValleyResourceEcology();
     this.campCenter = generated.campCenter;
     this.northCorridor = generated.northCorridor;
     this.southCorridor = generated.southCorridor;
@@ -153,6 +177,7 @@ export class Simulation {
     this.memories = createMemoryStore();
     this.comms = createCommunicationBus();
     this.aggressors = createAggressorState();
+    this.metrics = createBandSurvivalMetrics();
 
     if (options.populateBand) {
       this.populateInitialValley();
@@ -176,6 +201,9 @@ export class Simulation {
       playerId: "local",
       composure: rollHumanComposure(this.prng.nextFloat()),
       perceptiveness: this.prng.nextInt(35, 70),
+      skills: rollSkills(this.prng),
+      personality: rollPersonality(this.prng),
+      foodPreferences: rollFoodPreferences(this.prng),
     });
     equipItem(founder.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.FlintSpear, founder.id, founder.id));
     equipItem(founder.inventory, EquipSlot.Torso, this.items.create(ItemTypeId.FurTunic, founder.id, founder.id));
@@ -190,6 +218,9 @@ export class Simulation {
       parentIds: [founder.id],
       composure: rollHumanComposure(this.prng.nextFloat()),
       perceptiveness: this.prng.nextInt(30, 65),
+      skills: rollSkills(this.prng),
+      personality: rollPersonality(this.prng),
+      foodPreferences: rollFoodPreferences(this.prng),
     });
     setKinship(this.social, founder.humanIndex, child.humanIndex, 100);
 
@@ -204,6 +235,9 @@ export class Simulation {
         z: cz - 3,
         composure: rollHumanComposure(this.prng.nextFloat()),
         perceptiveness: this.prng.nextInt(25, 75),
+        skills: rollSkills(this.prng),
+        personality: rollPersonality(this.prng),
+        foodPreferences: rollFoodPreferences(this.prng),
       });
       equipItem(peer.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.WoodenSpear, peer.id, peer.id));
     }
@@ -253,10 +287,43 @@ export class Simulation {
   /** Advances the simulation by exactly one fixed 20 Hz tick. */
   step(): void {
     advanceClock(this.clock, this.prng);
+    this.metrics.totalTicks++;
     this.processActionQueue();
     this.stepHearths();
     stepWorldCraftProcesses(this.overlays, this.items, this.clock.tick);
     pruneExpiredUtterances(this.comms, this.clock.tick);
+
+    // 1 Hz seasonal resource ecology & autonomous band survival decisions
+    if ((this.clock.tick % 20) === 0) {
+      stepResourceEcology(this.resources, this.clock.season);
+      if (this.enableAutonomousSurvival) {
+        stepAutonomousBandDecisions({
+          buffers: this.buffers,
+          chunks: this.chunks,
+          pool: this.pool,
+          clock: this.clock,
+          overlays: this.overlays,
+          resources: this.resources,
+          items: this.items,
+          social: this.social,
+          memories: this.memories,
+          comms: this.comms,
+          prng: this.prng,
+          huntSquads: this.huntSquads,
+          campCenter: this.campCenter,
+          metrics: this.metrics,
+          consumeHeldFood: (actorId, slot) => this.consumeHeldFood(actorId, slot),
+        });
+      }
+    }
+
+    // Track hearth uptime metric
+    for (const h of this.overlays.hearths.values()) {
+      if (h.lit) {
+        this.metrics.hearthLitTicks++;
+        break;
+      }
+    }
 
     // AI & Ecology
     stepHuntSquads(this.pool, this.huntSquads);
@@ -357,7 +424,13 @@ export class Simulation {
     }
 
     const socialFeast = nearLitHearth && trustedCompanions.length > 0;
-    const outcome = recordSensoryConsumption(actor.foodPsych, item.typeId, this.clock.tick, socialFeast);
+    const outcome = recordSensoryConsumption(
+      actor.foodPsych,
+      item.typeId,
+      this.clock.tick,
+      socialFeast,
+      actor.foodPreferences,
+    );
 
     this.pool.morale[actorId] = Math.max(0, Math.min(100, this.pool.morale[actorId]! + outcome.moraleDelta));
     actor.stress = Math.max(0, Math.min(100, actor.stress + outcome.stressDelta));
@@ -515,9 +588,10 @@ export class Simulation {
   }
 
   private stepHearths(): void {
+    const burnRate = this.clock.ambientTempC < 0 ? 3 : 1.5;
     for (const hearth of this.overlays.hearths.values()) {
       if (!hearth.lit) continue;
-      hearth.fuelTicks -= 1;
+      hearth.fuelTicks -= burnRate;
       if (hearth.fuelTicks <= 0) {
         hearth.fuelTicks = 0;
         hearth.lit = false;

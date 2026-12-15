@@ -1,7 +1,14 @@
+import type { FoodFamily } from "../items/food.ts";
 import { createPhysicalInventory, type PhysicalInventory } from "../items/inventory.ts";
 import type { PhysicsBody } from "../physics/aabb.ts";
 import { createNutritionState, type NutritionState } from "./nutrition.ts";
 import { createFoodPsychologyState, type FoodPsychologyState } from "./psychology.ts";
+import {
+  createDefaultPersonality,
+  createDefaultSkills,
+  type ActorPersonality,
+  type ActorSkills,
+} from "./traits.ts";
 
 export const MAX_ENTITIES = 256;
 export const MAX_HUMANS = 64;
@@ -89,6 +96,14 @@ export interface ActorRecord {
   nutrition: NutritionState;
   /** Decoupled psychological variety-reward & hedonic state */
   foodPsych: FoodPsychologyState;
+  /** Practice-improved survival skills */
+  skills: ActorSkills;
+  /** Personality traits driving cooperation vs friction */
+  personality: ActorPersonality;
+  /** 1-2 personally favored food families */
+  foodPreferences: FoodFamily[];
+  /** Current bonded pair-foraging buddy entityId (0 = solo) */
+  buddyEntityId: number;
 }
 
 /**
@@ -175,6 +190,9 @@ export interface SpawnActorOptions {
   isLeader?: boolean;
   composure?: number;
   perceptiveness?: number;
+  skills?: ActorSkills;
+  personality?: ActorPersonality;
+  foodPreferences?: FoodFamily[];
 }
 
 export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorRecord {
@@ -251,6 +269,10 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
     playerId,
     nutrition: createNutritionState(),
     foodPsych: createFoodPsychologyState(),
+    skills: opts.skills ? { ...opts.skills } : createDefaultSkills(),
+    personality: opts.personality ? { ...opts.personality } : createDefaultPersonality(),
+    foodPreferences: opts.foodPreferences ? [...opts.foodPreferences] : [],
+    buddyEntityId: 0,
   };
 
   if (opts.parentIds) {

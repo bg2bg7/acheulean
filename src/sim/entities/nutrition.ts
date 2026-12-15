@@ -141,14 +141,14 @@ export function stepNutrition(
     state.mineralMicro = Math.min(1000, state.mineralMicro + dMi * absorptionEfficiency);
   }
 
-  // Metabolic burn (shortEnergy first, then fatReserves)
-  const energyBurn = (1.6 + coldDelta * 0.9) * dt;
+  // Metabolic burn (shortEnergy first, then fatReserves) — cold exposure burns calories rapidly
+  const energyBurn = (3.2 + coldDelta * 2.4) * dt;
   if (state.shortEnergy >= energyBurn) {
     state.shortEnergy -= energyBurn;
   } else {
     const rem = energyBurn - state.shortEnergy;
     state.shortEnergy = 0;
-    state.fatReserves = Math.max(0, state.fatReserves - rem * 0.85);
+    state.fatReserves = Math.max(0, state.fatReserves - rem * 1.1);
   }
 
   // Slow physiological depletion of hidden pools

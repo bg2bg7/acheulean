@@ -17,6 +17,8 @@ export interface WorldClockState {
   day: number;
   dayTick: number;
   season: Season;
+  readonly ticksPerDay: number;
+  readonly daysPerSeason: number;
   /** Ambient temperature in Celsius. */
   ambientTempC: number;
   /** Normalized 2D wind direction (points in the direction the wind is blowing TO). */
@@ -28,15 +30,21 @@ export interface WorldClockState {
   windAngle: number;
 }
 
-const SEASON_BASE_TEMP_C: readonly [number, number, number, number] = [10, 22, 8, -8];
+const SEASON_BASE_TEMP_C: readonly [number, number, number, number] = [10, 22, 8, -10];
 
-export function createWorldClock(prng: SeededPRNG): WorldClockState {
+export function createWorldClock(
+  prng: SeededPRNG,
+  ticksPerDay = TICKS_PER_DAY,
+  daysPerSeason = DAYS_PER_SEASON,
+): WorldClockState {
   const angle = prng.nextRange(0, Math.PI * 2);
   const state: WorldClockState = {
     tick: 0,
     day: 0,
     dayTick: 0,
     season: Season.Spring,
+    ticksPerDay: Math.max(100, ticksPerDay),
+    daysPerSeason: Math.max(1, daysPerSeason),
     ambientTempC: SEASON_BASE_TEMP_C[Season.Spring],
     windX: Math.cos(angle),
     windZ: Math.sin(angle),
@@ -49,9 +57,9 @@ export function createWorldClock(prng: SeededPRNG): WorldClockState {
 
 export function advanceClock(clock: WorldClockState, prng: SeededPRNG): void {
   clock.tick += 1;
-  clock.dayTick = clock.tick % TICKS_PER_DAY;
-  clock.day = Math.floor(clock.tick / TICKS_PER_DAY);
-  clock.season = (Math.floor(clock.day / DAYS_PER_SEASON) % 4) as Season;
+  clock.dayTick = clock.tick % clock.ticksPerDay;
+  clock.day = Math.floor(clock.tick / clock.ticksPerDay);
+  clock.season = (Math.floor(clock.day / clock.daysPerSeason) % 4) as Season;
 
   // Slowly shift global 2D wind vector every 20 ticks (1 second)
   if ((clock.tick % 20) === 0) {
@@ -77,7 +85,7 @@ export function setWindDirection(clock: WorldClockState, dx: number, dz: number,
 
 /** True during night hours (last 40% of the day cycle). */
 export function isNight(clock: WorldClockState): boolean {
-  return clock.dayTick >= Math.floor(TICKS_PER_DAY * 0.6);
+  return clock.dayTick >= Math.floor(clock.ticksPerDay * 0.6);
 }
 
 /** True during lean seasons (Autumn/Winter) when rival warbands probe valley corridors. */
@@ -88,7 +96,7 @@ export function isLeanSeason(clock: WorldClockState): boolean {
 function updateAmbientTemp(clock: WorldClockState): void {
   const base = SEASON_BASE_TEMP_C[clock.season] ?? 10;
   // Diurnal swing: warmest at 30% of day, coldest at 80% of day
-  const phase = (clock.dayTick / TICKS_PER_DAY) * Math.PI * 2;
+  const phase = (clock.dayTick / clock.ticksPerDay) * Math.PI * 2;
   const diurnal = Math.sin(phase - 0.3) * 7;
   clock.ambientTempC = base + diurnal;
 }

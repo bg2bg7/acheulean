@@ -76,3 +76,76 @@ export function getKinship(graph: Readonly<SocialGraph>, aIdx: number, bIdx: num
   if (aIdx < 0 || bIdx < 0) return 0;
   return graph.kinship[pairIdx(graph, aIdx, bIdx)]!;
 }
+
+export interface SocialGraphMetrics {
+  readonly memberCount: number;
+  readonly meanAffinity: number;
+  /** Fraction of directed pairs with affinity >= 30 (strong trust bonds). */
+  readonly strongBondDensity: number;
+  /** Mean symmetry in [0, 1] between (i,j) and (j,i) affinity pairs. */
+  readonly reciprocityIndex: number;
+  /** Number of members with zero strong incoming bonds or negative mean incoming affinity. */
+  readonly isolatedCount: number;
+}
+
+/**
+ * Computes structural social-graph cohesion metrics over a set of human indices.
+ * Used to compare surviving bands against collapsing bands across seasonal soaks.
+ */
+export function computeSocialGraphMetrics(
+  humanIndices: readonly number[],
+  graph: Readonly<SocialGraph>,
+): SocialGraphMetrics {
+  const n = humanIndices.length;
+  if (n < 2) {
+    return {
+      memberCount: n,
+      meanAffinity: 0,
+      strongBondDensity: 0,
+      reciprocityIndex: 1,
+      isolatedCount: n,
+    };
+  }
+
+  let sumAff = 0;
+  let strongCount = 0;
+  let pairCount = 0;
+  let symDiffSum = 0;
+  let unorderedPairs = 0;
+  let isolatedCount = 0;
+
+  for (let i = 0; i < n; i++) {
+    const ai = humanIndices[i]!;
+    let incomingSum = 0;
+    let strongIn = 0;
+    for (let j = 0; j < n; j++) {
+      if (i === j) continue;
+      const aj = humanIndices[j]!;
+      const aff = getAffinity(graph, aj, ai); // j's affinity toward i
+      sumAff += aff;
+      incomingSum += aff;
+      pairCount++;
+      if (aff >= 30) {
+        strongCount++;
+        strongIn++;
+      }
+      if (j > i) {
+        const rev = getAffinity(graph, ai, aj);
+        symDiffSum += Math.abs(aff - rev);
+        unorderedPairs++;
+      }
+    }
+    if (strongIn === 0 || incomingSum < 0) {
+      isolatedCount++;
+    }
+  }
+
+  const meanAbsDiff = unorderedPairs > 0 ? symDiffSum / unorderedPairs : 0;
+  return {
+    memberCount: n,
+    meanAffinity: pairCount > 0 ? sumAff / pairCount : 0,
+    strongBondDensity: pairCount > 0 ? strongCount / pairCount : 0,
+    reciprocityIndex: Math.max(0, 1 - meanAbsDiff / 100),
+    isolatedCount,
+  };
+}
