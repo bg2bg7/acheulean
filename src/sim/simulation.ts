@@ -4,7 +4,7 @@ import {
   stepHominidUtilityAi,
   type BandSurvivalMetrics,
 } from "./ai/utilityAi.ts";
-import { BlockId } from "./blocks.ts";
+import { BlockId, isBlockSolid } from "./blocks.ts";
 import {
   advanceClock,
   createWorldClock,
@@ -101,7 +101,7 @@ import {
   stepPatrilocalExogamy,
   type TribeSystemState,
 } from "./social/tribes.ts";
-import type { WorldBuffers } from "./world/buffers.ts";
+import { getBlockId, WORLD_Y, type WorldBuffers } from "./world/buffers.ts";
 import type { ChunkTracker } from "./world/chunks.ts";
 import {
   buildStructure,
@@ -211,13 +211,25 @@ export class Simulation {
     }
   }
 
-  /** Populates an initial band (player + child + band peers) and local fauna. */
+  /** Populates an initial band inside the hillside cave camp and local fauna in the valley below. */
   populateInitialValley(): void {
     const cx = this.campCenter.x;
     const cy = this.campCenter.y;
     const cz = this.campCenter.z;
     const seasonTicks = getSeasonTicks(this.clock);
 
+    const findSurfaceY = (wx: number, wz: number): number => {
+      const ix = Math.floor(wx);
+      const iz = Math.floor(wz);
+      for (let y = WORLD_Y - 2; y >= 1; y--) {
+        if (isBlockSolid(getBlockId(this.buffers, ix, y, iz))) {
+          return y + 1;
+        }
+      }
+      return cy;
+    };
+
+    // Founder spawns inside the cave behind the hearth, looking East (yaw = 0) out over the valley
     const founder = spawnActor(this.pool, {
       name: "Kael",
       species: Species.Human,
@@ -225,9 +237,10 @@ export class Simulation {
       sex: Sex.Male,
       lifeStage: LifeStage.Adult,
       ageTicks: seasonTicks * 4,
-      x: cx + 2.5,
-      y: cy + 1,
-      z: cz + 2.5,
+      x: cx - 2.2,
+      y: cy + 0.1,
+      z: cz + 1.2,
+      yaw: 0,
       controller: ControllerKind.Player,
       playerId: "local",
       composure: rollHumanComposure(this.prng.nextFloat()),
@@ -247,9 +260,9 @@ export class Simulation {
       sex: Sex.Female,
       lifeStage: LifeStage.Child,
       ageTicks: Math.round(seasonTicks * 1.5),
-      x: cx + 4.5,
-      y: cy + 1,
-      z: cz + 2.5,
+      x: cx - 3.6,
+      y: cy + 0.1,
+      z: cz - 0.8,
       parentIds: [founder.id],
       composure: rollHumanComposure(this.prng.nextFloat()),
       perceptiveness: this.prng.nextInt(30, 65),
@@ -260,14 +273,14 @@ export class Simulation {
     });
     setKinship(this.social, founder.humanIndex, child.humanIndex, 100);
 
-    const peerSpecs: Array<[string, Sex]> = [
-      ["Bram", Sex.Male],
-      ["Nora", Sex.Female],
-      ["Orin", Sex.Male],
-      ["Sera", Sex.Female],
+    const peerSpecs: Array<[string, Sex, number, number]> = [
+      ["Bram", Sex.Male, cx - 1.5, cz - 2.4],
+      ["Nora", Sex.Female, cx - 3.8, cz + 2.2],
+      ["Orin", Sex.Male, cx + 1.4, cz - 2.0],
+      ["Sera", Sex.Female, cx + 1.2, cz + 2.4],
     ];
     for (let i = 0; i < peerSpecs.length; i++) {
-      const [peerName, peerSex] = peerSpecs[i]!;
+      const [peerName, peerSex, px, pz] = peerSpecs[i]!;
       const peer = spawnActor(this.pool, {
         name: peerName,
         species: Species.Human,
@@ -275,9 +288,9 @@ export class Simulation {
         sex: peerSex,
         lifeStage: LifeStage.Adult,
         ageTicks: seasonTicks * 4,
-        x: cx - 3 + i * 2,
-        y: cy + 1,
-        z: cz - 3,
+        x: px,
+        y: cy + 0.1,
+        z: pz,
         composure: rollHumanComposure(this.prng.nextFloat()),
         perceptiveness: this.prng.nextInt(25, 75),
         skills: rollSkills(this.prng),
@@ -288,40 +301,48 @@ export class Simulation {
       equipItem(peer.inventory, EquipSlot.MainHand, this.items.create(ItemTypeId.WoodenSpear, peer.id, peer.id));
     }
 
-    // Spawn a small herd of deer and a wolf
+    // Spawn valley fauna on valid outdoor surface heights below the hillside cave
     for (let i = 0; i < 3; i++) {
+      const dx = cx + 26 + i * 3;
+      const dz = cz + 18;
       spawnActor(this.pool, {
         name: `Deer ${i + 1}`,
         species: Species.Deer,
         faction: Faction.Fauna,
-        x: cx + 22 + i * 3,
-        y: cy + 2,
-        z: cz + 18,
+        x: dx,
+        y: findSurfaceY(dx, dz) + 0.2,
+        z: dz,
       });
     }
+    const wolfX = cx + 24;
+    const wolfZ = cz - 26;
     spawnActor(this.pool, {
       name: "Grey Wolf",
       species: Species.Wolf,
       faction: Faction.Fauna,
-      x: cx - 24,
-      y: cy + 2,
-      z: cz - 20,
+      x: wolfX,
+      y: findSurfaceY(wolfX, wolfZ) + 0.2,
+      z: wolfZ,
     });
+    const hyenaX = cx + 34;
+    const hyenaZ = cz - 20;
     spawnActor(this.pool, {
       name: "Spotted Hyena",
       species: Species.Hyena,
       faction: Faction.Fauna,
-      x: cx + 28,
-      y: cy + 2,
-      z: cz - 22,
+      x: hyenaX,
+      y: findSurfaceY(hyenaX, hyenaZ) + 0.2,
+      z: hyenaZ,
     });
+    const mamX = cx + 22;
+    const mamZ = cz + 26;
     spawnActor(this.pool, {
       name: "Steppe Mammoth",
       species: Species.Mammoth,
       faction: Faction.Fauna,
-      x: cx - 28,
-      y: cy + 2,
-      z: cz + 26,
+      x: mamX,
+      y: findSurfaceY(mamX, mamZ) + 0.2,
+      z: mamZ,
     });
   }
 
@@ -432,12 +453,25 @@ export class Simulation {
       readPhysicsBodyInto(this.pool, actor.id, this.scratchBody);
       stepSweptAABB(this.buffers, this.scratchBody);
       writePhysicsBody(this.pool, actor.id, this.scratchBody);
+      // Ground/air horizontal damping so knockback impulses settle cleanly instead of sliding indefinitely
+      const damp = this.scratchBody.grounded ? 0.72 : 0.92;
+      const nvx = this.pool.vx[actor.id]! * damp;
+      const nvz = this.pool.vz[actor.id]! * damp;
+      this.pool.vx[actor.id] = Math.abs(nvx) < 0.05 ? 0 : nvx;
+      this.pool.vz[actor.id] = Math.abs(nvz) < 0.05 ? 0 : nvz;
     }
 
     // Survival, micro-climate, bleeding & deaths
     const newlyDead = stepSurvival(this.buffers, this.pool, this.clock, this.overlays);
     for (const deadId of newlyDead) {
       this.killActor(deadId);
+    }
+    // Safety net: ensure no player controller ever remains bound to a dead actor
+    for (const pid of Array.from(this.pool.controlledEntities.values())) {
+      const controlled = this.pool.records.get(pid);
+      if (controlled && !controlled.alive) {
+        this.killActor(pid);
+      }
     }
 
     // Social graph & hearth gossip at 2 Hz (every 10 ticks)
@@ -554,7 +588,7 @@ export class Simulation {
           break;
         }
         case "attack": {
-          const res = executeAttack(this.pool, pid, act.targetEntityId);
+          const res = executeAttack(this.pool, pid, act.targetEntityId, (id) => this.killActor(id));
           // Symmetric outward hostility update on attacker's social row
           if (res.hit && player.humanIndex >= 0) {
             const target = this.pool.records.get(act.targetEntityId);

@@ -30,6 +30,9 @@ export interface ServerStateFrame {
   readonly windZ: number;
   readonly viewerEntityId: number;
   readonly viewerAlive: boolean;
+  readonly viewerHealthFrac: number;
+  readonly viewerBleeding: number;
+  readonly lineageExtinct: boolean;
   readonly viewerEyeHeight: number;
   readonly rigs: ReadonlyArray<RigInstance>;
   readonly actorNames: Record<number, string>;

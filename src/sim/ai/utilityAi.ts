@@ -208,6 +208,41 @@ export function stepHominidUtilityAi(
     const id = actor.id;
     const speed = 3.6 * getSprintSpeedMultiplier(actor.inventory);
 
+    // 0. Personal self-defense or fleeing when directly attacked (e.g., by a hostile bandmate or player)
+    if ((actor.state === ActorState.Combat || actor.state === ActorState.Flee) && actor.targetEntityId > 0) {
+      const foe = pool.records.get(actor.targetEntityId);
+      if (foe && foe.alive && foe.species === Species.Human && foe.faction === Faction.Band) {
+        const dx = pool.x[foe.id]! - pool.x[id]!;
+        const dz = pool.z[foe.id]! - pool.z[id]!;
+        const dist = Math.hypot(dx, dz) || 1;
+        if (actor.state === ActorState.Flee || pool.health[id]! < 30) {
+          if (dist < 18) {
+            actor.state = ActorState.Flee;
+            const fleeSpeed = 5.0 * getSprintSpeedMultiplier(actor.inventory);
+            pool.vx[id] = (-dx / dist) * fleeSpeed;
+            pool.vz[id] = (-dz / dist) * fleeSpeed;
+            pool.yaw[id] = Math.atan2(-dz, -dx);
+            continue;
+          }
+          actor.state = ActorState.Idle;
+          actor.targetEntityId = 0;
+        } else if (dist <= 16) {
+          const combatSpeed = 4.6 * getSprintSpeedMultiplier(actor.inventory);
+          steerToward(pool, id, pool.x[foe.id]!, pool.z[foe.id]!, 2.2, combatSpeed);
+          if (dist <= 3.1) {
+            executeAttack(pool, id, foe.id);
+          }
+          continue;
+        } else {
+          actor.state = ActorState.Idle;
+          actor.targetEntityId = 0;
+        }
+      } else if (!foe || !foe.alive) {
+        actor.state = ActorState.Idle;
+        actor.targetEntityId = 0;
+      }
+    }
+
     // 1. Active defense against nearby predators, warbands, outcast raiders, or rampaging mammoths
     if (activeThreats.length > 0) {
       let nearestThreat: ActorRecord | null = null;

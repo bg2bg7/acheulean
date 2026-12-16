@@ -52,6 +52,11 @@ export function buildStateFrame(
     }
   }
 
+  const viewerMaxHp = viewer ? Math.max(1, sim.pool.maxHealth[viewer.id] ?? 100) : 100;
+  const viewerHp = viewer ? (sim.pool.health[viewer.id] ?? 0) : 0;
+  const viewerHealthFrac = viewer && viewer.alive ? Math.max(0, Math.min(1, viewerHp / viewerMaxHp)) : 0;
+  const viewerBleeding = viewer && viewer.alive ? (sim.pool.bleedRate[viewer.id] ?? 0) : 0;
+
   return {
     type: "state",
     tick: snap.tick,
@@ -64,6 +69,9 @@ export function buildStateFrame(
     windZ: snap.windZ,
     viewerEntityId: snap.viewerEntityId,
     viewerAlive: viewer ? viewer.alive : false,
+    viewerHealthFrac,
+    viewerBleeding,
+    lineageExtinct: sim.pool.lineageExtinct,
     viewerEyeHeight: viewer ? Math.max(0.7, (sim.pool.height[viewer.id] ?? 1.8) - 0.18) : 1.62,
     rigs: snap.rigs,
     actorNames,

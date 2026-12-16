@@ -1,5 +1,6 @@
 import { Season, WeatherKind } from "../sim/clock.ts";
 import { SomaticSymptom } from "../sim/entities/nutrition.ts";
+import { ActorState } from "../sim/entities/pool.ts";
 import { CommToken } from "../sim/social/communication.ts";
 import { PerceivedEmotionCue } from "../sim/social/emotions.ts";
 import type { ServerStateFrame } from "../server/protocol.ts";
@@ -40,15 +41,19 @@ export class DiegeticHud {
   private readonly labelsEl: HTMLElement;
   private readonly targetCueEl: HTMLElement;
   private readonly handsEl: HTMLElement;
+  private readonly bannerEl: HTMLElement | null;
   private readonly devEl: HTMLElement;
   private readonly radialEl: HTMLElement;
   private devVisible = false;
+  private bannerMessage = "";
+  private bannerUntilMs = 0;
 
   constructor() {
     this.vignetteEl = document.getElementById("vignette")!;
     this.labelsEl = document.getElementById("world-labels")!;
     this.targetCueEl = document.getElementById("target-cue")!;
     this.handsEl = document.getElementById("hands-bar")!;
+    this.bannerEl = document.getElementById("lineage-banner");
     this.devEl = document.getElementById("dev-drawer")!;
     this.radialEl = document.getElementById("radial-menu")!;
   }
@@ -62,6 +67,11 @@ export class DiegeticHud {
     this.radialEl.style.display = visible ? "grid" : "none";
   }
 
+  showBanner(text: string, durationMs = 4500): void {
+    this.bannerMessage = text;
+    this.bannerUntilMs = performance.now() + durationMs;
+  }
+
   update(
     state: ServerStateFrame,
     viewProj: Float32Array,
@@ -70,8 +80,9 @@ export class DiegeticHud {
     fps: number,
     loadedChunks: number,
     crosshairEntityId: number,
+    hitFlash = 0,
   ): void {
-    // 1. Screen-edge diegetic vignettes (cold/wet, summer heat, somatic distress, monotony)
+    // 1. Screen-edge diegetic vignettes (cold/wet, summer heat, somatic distress, bleeding/wounds, hit flash)
     const mc = state.viewerMicroclimate;
     const som = state.viewerSomatic;
     const hed = state.viewerHedonic;
@@ -82,14 +93,39 @@ export class DiegeticHud {
       (s) => s === SomaticSymptom.RabbitStarvation || s === SomaticSymptom.GnawingHunger || s === SomaticSymptom.Nauseous,
     ) ? 0.28 : 0;
 
+    const woundSeverity = state.viewerAlive ? Math.max(0, 1 - state.viewerHealthFrac) : 1;
+    const pulse = 0.8 + 0.2 * Math.sin(performance.now() * 0.006);
+    const bleedAlpha =
+      (woundSeverity > 0.2 ? (woundSeverity - 0.2) * 0.65 * pulse : 0) +
+      (state.viewerBleeding > 0 ? Math.min(0.32, state.viewerBleeding * 0.14) * pulse : 0) +
+      hitFlash * 0.55;
+
     const shadows: string[] = [];
     if (coldAlpha > 0.02) shadows.push(`inset 0 0 90px rgba(110, 175, 235, ${coldAlpha.toFixed(2)})`);
     if (heatAlpha > 0.02) shadows.push(`inset 0 0 90px rgba(240, 145, 55, ${heatAlpha.toFixed(2)})`);
     if (distress > 0.02) shadows.push(`inset 0 0 110px rgba(155, 28, 22, ${distress.toFixed(2)})`);
+    if (bleedAlpha > 0.02) {
+      shadows.push(`inset 0 0 130px rgba(175, 16, 12, ${Math.min(0.82, bleedAlpha).toFixed(2)})`);
+    }
     this.vignetteEl.style.boxShadow = shadows.join(", ");
 
     const monoSat = hed && hed.monotony > 55 ? Math.max(0.45, 1 - (hed.monotony - 55) / 80) : 1;
-    this.vignetteEl.style.backdropFilter = monoSat < 0.98 ? `saturate(${monoSat.toFixed(2)})` : "none";
+    const woundDesat = state.viewerAlive ? (woundSeverity > 0.65 ? Math.max(0.4, 1 - (woundSeverity - 0.65) * 1.4) : 1) : 0.25;
+    const sat = Math.min(monoSat, woundDesat);
+    this.vignetteEl.style.backdropFilter = sat < 0.98 ? `saturate(${sat.toFixed(2)})` : "none";
+
+    // 1b. Lineage transfer / extinction banner
+    if (this.bannerEl) {
+      if (state.lineageExtinct || !state.viewerAlive) {
+        this.bannerEl.textContent = "Your lineage has fallen — reload to begin a new band";
+        this.bannerEl.style.opacity = "1";
+      } else if (this.bannerMessage && performance.now() < this.bannerUntilMs) {
+        this.bannerEl.textContent = this.bannerMessage;
+        this.bannerEl.style.opacity = "1";
+      } else {
+        this.bannerEl.style.opacity = "0";
+      }
+    }
 
     // 2. World-projected proto-utterance token badges above speaking hominids
     const rigById = new Map(state.rigs.map((r) => [r.entityId, r]));
@@ -104,12 +140,17 @@ export class DiegeticHud {
     }
     this.labelsEl.innerHTML = labelsHtml;
 
-    // 3. Crosshair perceived emotion cue when looking directly at a bandmate
+    // 3. Crosshair perceived emotion cue (or corpse status) when looking directly at an entity
     if (crosshairEntityId > 0) {
       const name = state.actorNames[crosshairEntityId] ?? `#${crosshairEntityId}`;
-      const reading = state.perceivedEmotions.find((e) => e.subjectId === crosshairEntityId);
-      const emoText = reading ? (EMOTION_LABELS[reading.cue] ?? "") : "";
-      this.targetCueEl.textContent = emoText ? `${name} — ${emoText}` : name;
+      const rig = rigById.get(crosshairEntityId);
+      if (rig && rig.state === ActorState.Dead) {
+        this.targetCueEl.textContent = `${name} — Dead`;
+      } else {
+        const reading = state.perceivedEmotions.find((e) => e.subjectId === crosshairEntityId);
+        const emoText = reading ? (EMOTION_LABELS[reading.cue] ?? "") : "";
+        this.targetCueEl.textContent = emoText ? `${name} — ${emoText}` : name;
+      }
       this.targetCueEl.style.opacity = "1";
     } else {
       this.targetCueEl.style.opacity = "0";
@@ -129,12 +170,14 @@ export class DiegeticHud {
       const seasonStr = SEASON_LABELS[state.season as Season] ?? "?";
       const weatherStr = WEATHER_LABELS[state.weather as WeatherKind] ?? "?";
       const effT = mc ? mc.effectiveTempC.toFixed(1) : state.ambientTempC.toFixed(1);
-      const shelter = mc ? `${mc.inShade ? "Shade " : ""}${mc.windSheltered ? "Windbreak " : ""}${mc.nearBedding ? "Bedding" : ""}` : "";
+      const shelter = mc ? `${mc.shaded ? "Shade " : ""}${mc.windSheltered ? "Windbreak " : ""}${mc.onBedding ? "Bedding" : ""}` : "";
+      const hpPct = Math.round(state.viewerHealthFrac * 100);
+      const bleedStr = state.viewerBleeding > 0.05 ? ` · Bleed ${state.viewerBleeding.toFixed(1)}/s` : "";
       this.devEl.textContent =
         `ACHEULEAN WebGPU · ${fps.toFixed(0)} FPS · ${loadedChunks} chunks\n` +
         `Tick ${state.tick} · ${seasonStr} · ${weatherStr} · ${state.ambientTempC.toFixed(1)}C (eff ${effT}C)\n` +
         `Shelter: ${shelter || "exposed"} · Entities: ${state.rigs.length}\n` +
-        `Viewer #${state.viewerEntityId} (${state.actorNames[state.viewerEntityId] ?? "?"})`;
+        `Viewer #${state.viewerEntityId} (${state.actorNames[state.viewerEntityId] ?? "?"}) · HP ${hpPct}%${bleedStr}`;
     }
   }
 }

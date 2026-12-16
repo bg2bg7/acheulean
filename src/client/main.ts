@@ -1,3 +1,4 @@
+import { ActorState, Species } from "../sim/entities/pool.ts";
 import { CommToken } from "../sim/social/communication.ts";
 import { StructureKind } from "../sim/world/overlays.ts";
 import {
@@ -39,13 +40,34 @@ async function boot(): Promise<void> {
   let targetCamY = camera.y;
   let targetCamZ = camera.z;
   let hasInitialPos = false;
+  let prevViewerEntityId = 0;
+  let prevViewerHealthFrac = 1;
+  let hitFlash = 0;
 
   const keys = new Set<string>();
   let pointerLocked = false;
   let radialOpen = false;
 
   const applyStateFrame = (frame: ServerStateFrame): void => {
+    const prevName = prevViewerEntityId > 0 ? (latestState?.actorNames[prevViewerEntityId] ?? "Your ancestor") : "";
     latestState = frame;
+
+    // Detect heir possession transfer after death
+    if (prevViewerEntityId > 0 && frame.viewerEntityId > 0 && frame.viewerEntityId !== prevViewerEntityId) {
+      const heirName = frame.actorNames[frame.viewerEntityId] ?? "your heir";
+      hud.showBanner(`${prevName} has fallen — you now walk as ${heirName}`, 5500);
+      hasInitialPos = false;
+      hitFlash = 0.85;
+      prevViewerHealthFrac = frame.viewerHealthFrac;
+    } else if (frame.viewerEntityId === prevViewerEntityId && frame.viewerHealthFrac < prevViewerHealthFrac - 0.02) {
+      // Took a combat hit -> crimson hit-flash & subtle camera jolt
+      hitFlash = Math.min(1, hitFlash + 0.75);
+      camera.pitch = Math.min(1.45, camera.pitch + 0.07);
+    }
+
+    prevViewerEntityId = frame.viewerEntityId;
+    prevViewerHealthFrac = frame.viewerHealthFrac;
+
     const viewerRig = frame.rigs.find((r) => r.entityId === frame.viewerEntityId);
     if (viewerRig) {
       targetCamX = viewerRig.x;
@@ -55,6 +77,7 @@ async function boot(): Promise<void> {
         camera.x = targetCamX;
         camera.y = targetCamY;
         camera.z = targetCamZ;
+        camera.yaw = viewerRig.yaw;
         hasInitialPos = true;
       }
     }
@@ -138,7 +161,7 @@ async function boot(): Promise<void> {
   }
 
   /** Finds the closest entity under the player's first-person crosshair within maxRange. */
-  function pickCrosshairEntity(maxRange = 6.5): number {
+  function pickCrosshairEntity(maxRange = 6.5, includeDead = false): number {
     if (!latestState) return 0;
     const dirX = Math.cos(camera.pitch) * Math.cos(camera.yaw);
     const dirY = Math.sin(camera.pitch);
@@ -148,13 +171,23 @@ async function boot(): Promise<void> {
     let bestDist = maxRange;
     for (const rig of latestState.rigs) {
       if (rig.entityId === latestState.viewerEntityId) continue;
+      if (!includeDead && rig.state === ActorState.Dead) continue;
+      const aimHeight =
+        rig.state === ActorState.Dead
+          ? 0.35
+          : rig.species === Species.Mammoth
+            ? 1.45
+            : rig.species === Species.Human
+              ? 1.1
+              : 0.7;
       const dx = rig.x - camera.x;
-      const dy = (rig.y + 1.1) - camera.y;
+      const dy = (rig.y + aimHeight) - camera.y;
       const dz = rig.z - camera.z;
       const dist = Math.hypot(dx, dy, dz);
       if (dist > bestDist || dist < 0.2) continue;
       const dot = (dx * dirX + dy * dirY + dz * dirZ) / dist;
-      if (dot > 0.94) {
+      const minDot = rig.species === Species.Mammoth ? 0.86 : 0.92;
+      if (dot > minDot) {
         bestDist = dist;
         bestId = rig.entityId;
       }
@@ -345,11 +378,12 @@ async function boot(): Promise<void> {
     }
     camera.swingRight = Math.max(0, camera.swingRight - dt * 4.5);
     camera.swingLeft = Math.max(0, camera.swingLeft - dt * 4.5);
+    hitFlash = Math.max(0, hitFlash - dt * 2.6);
 
     renderer.render(camera, latestState, now * 0.001);
 
     if (latestState) {
-      const crosshairTarget = pickCrosshairEntity(10);
+      const crosshairTarget = pickCrosshairEntity(10, true);
       hud.update(
         latestState,
         renderer.currentViewProj,
@@ -358,6 +392,7 @@ async function boot(): Promise<void> {
         fpsSmooth,
         renderer.loadedChunkCount,
         crosshairTarget,
+        hitFlash,
       );
     }
 

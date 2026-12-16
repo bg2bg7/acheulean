@@ -1,6 +1,7 @@
 import { getSlashArmor } from "../items/inventory.ts";
 import { EquipSlot, getItemDef } from "../items/types.ts";
-import { ActorState, Faction, Species, isHerbivore, isPredator, type EntityPool } from "./pool.ts";
+import { killActorAndHandleLineage } from "./lineage.ts";
+import { ActorState, Faction, LifeStage, Species, isHerbivore, isPredator, type EntityPool } from "./pool.ts";
 
 export interface AttackResult {
   hit: boolean;
@@ -27,13 +28,14 @@ function getNaturalStrikeStats(species: Species): { reach: number; damage: numbe
 
 /**
  * Executes a melee, spear/javelin, or natural animal strike from attacker to target.
- * Applies slash armor mitigation, piercing bleedRate, durability wear,
- * wildlife retaliation (Mammoths & predators fight back), and morale shock for warbands.
+ * Applies slash armor mitigation, piercing bleedRate, knockback, durability wear,
+ * wildlife/bandmate retaliation, morale shock for warbands, and proper lineage-aware death.
  */
 export function executeAttack(
   pool: EntityPool,
   attackerId: number,
   targetId: number,
+  onActorKilled?: (entityId: number) => void,
 ): AttackResult {
   const attacker = pool.records.get(attackerId);
   const target = pool.records.get(targetId);
@@ -70,7 +72,19 @@ export function executeAttack(
   }
   attacker.attackCooldown = 12; // 0.6s at 20 Hz
 
-  // Wildlife retaliation vs flee response
+  // Physical knockback impulse away from attacker (lighter on megafauna)
+  const hDist = Math.hypot(dx, dz);
+  if (hDist > 1e-4) {
+    const kb = target.species === Species.Mammoth ? 0.9 : attacker.species === Species.Mammoth ? 3.4 : 2.0;
+    pool.vx[targetId] = (dx / hDist) * kb;
+    pool.vz[targetId] = (dz / hDist) * kb;
+    if (pool.grounded[targetId] === 1 && target.species !== Species.Mammoth) {
+      pool.vy[targetId] = Math.max(pool.vy[targetId]!, attacker.species === Species.Mammoth ? 3.2 : 1.8);
+      pool.grounded[targetId] = 0;
+    }
+  }
+
+  // Retaliation vs flee response
   if (pool.health[targetId]! > 0) {
     if (target.species === Species.Mammoth) {
       // Mammoths charge and gore attackers unless near collapse (< 25% HP)
@@ -94,6 +108,15 @@ export function executeAttack(
       // Smaller herbivores (Deer) normally flee when wounded
       target.state = ActorState.Flee;
       target.targetEntityId = attackerId;
+    } else if (target.species === Species.Human && (target.faction === Faction.Band || target.faction === Faction.Suitor)) {
+      // Attacked human bandmates either fight back in self-defense or flee if vulnerable/timid
+      const vulnerable =
+        target.lifeStage === LifeStage.Infant ||
+        target.lifeStage === LifeStage.Child ||
+        pool.health[targetId]! <= pool.maxHealth[targetId]! * 0.35 ||
+        target.personality.boldness < 35;
+      target.state = vulnerable ? ActorState.Flee : ActorState.Combat;
+      target.targetEntityId = attackerId;
     }
   }
 
@@ -107,8 +130,11 @@ export function executeAttack(
 
   const killed = pool.health[targetId]! <= 0;
   if (killed) {
-    target.alive = false;
-    target.state = ActorState.Dead;
+    if (onActorKilled) {
+      onActorKilled(targetId);
+    } else {
+      killActorAndHandleLineage(pool, targetId);
+    }
     // Leader death triggers morale collapse & rout for same-faction warband members
     if (target.isLeader && target.faction === Faction.Warband) {
       for (const peer of pool.records.values()) {

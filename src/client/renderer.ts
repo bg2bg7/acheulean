@@ -1,4 +1,4 @@
-import { Species } from "../sim/entities/pool.ts";
+import { ActorState, Species } from "../sim/entities/pool.ts";
 import { ItemTypeId } from "../sim/items/types.ts";
 import type { RigInstance } from "../render/rig.ts";
 import type { ServerStateFrame } from "../server/protocol.ts";
@@ -527,6 +527,7 @@ export class WebGpuRenderer {
 
     const y = rig.y;
     const yaw = -rig.yaw + Math.PI * 0.5;
+    const isDead = rig.state === ActorState.Dead;
 
     if (rig.species === Species.Human) {
       const [sr, sg, sb] = tint(0.76, 0.56, 0.42);
@@ -534,7 +535,6 @@ export class WebGpuRenderer {
       const [tr, tg, tb] = hasFur ? tint(0.46, 0.31, 0.20) : tint(0.72, 0.52, 0.38);
       const [lr, lg, lb] = rig.limbPalettes[6] > 0 ? tint(0.38, 0.26, 0.17) : [sr, sg, sb];
 
-      // Legs
       const cosY = Math.cos(yaw);
       const sinY = Math.sin(yaw);
       const side = (dx: number, dz: number): [number, number] => [
@@ -542,6 +542,17 @@ export class WebGpuRenderer {
         rig.z + dx * sinY + dz * cosY,
       ];
 
+      if (isDead) {
+        // Collapsed human corpse lying flat on the ground
+        const [hx, hz] = side(0, 0.56);
+        const [lx, lz] = side(0, -0.58);
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.14, rig.z, yaw, 0.52, 0.26, 0.68, 0, tr * 0.85, tg * 0.8, tb * 0.8);
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, hx, y + 0.17, hz, yaw, 0.32, 0.30, 0.32, 0, sr * 0.85, sg * 0.8, sb * 0.8);
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, lx, y + 0.12, lz, yaw, 0.42, 0.20, 0.68, 0, lr * 0.85, lg * 0.8, lb * 0.8);
+        return n;
+      }
+
+      // Legs
       const [llx, llz] = side(-0.14, 0);
       const [rlx, rlz] = side(0.14, 0);
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, llx, y + 0.36, llz, yaw, 0.20, 0.72, 0.22, 0, lr, lg, lb);
@@ -559,6 +570,7 @@ export class WebGpuRenderer {
       if (rig.sockets.mainHand > 0) {
         const [wx, wz] = side(0.36, -0.35);
         const isSpear = rig.sockets.mainHand === ItemTypeId.FlintSpear || rig.sockets.mainHand === ItemTypeId.WoodenSpear;
+        const combatPitch = rig.state === ActorState.Combat ? 1.1 : 0.35;
         n = this.pushBox(
           this.worldBoxData,
           n,
@@ -570,7 +582,7 @@ export class WebGpuRenderer {
           0.07,
           isSpear ? 1.55 : 0.24,
           0.07,
-          isSpear ? 0.35 : 0,
+          isSpear ? combatPitch : 0,
           0.45,
           0.32,
           0.18,
@@ -581,17 +593,27 @@ export class WebGpuRenderer {
 
     if (rig.species === Species.Mammoth) {
       const [mr, mg, mb] = tint(0.32, 0.21, 0.14);
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      if (isDead) {
+        // Fallen mammoth carcass collapsed on its side
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.58, rig.z, yaw, 1.95, 1.05, 2.25, 0, mr * 0.8, mg * 0.78, mb * 0.78);
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x - sinY * 1.25, y + 0.32, rig.z + cosY * 1.25, yaw, 0.72, 0.14, 0.85, 0, 0.86, 0.82, 0.72);
+        return n;
+      }
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 1.45, rig.z, yaw, 1.45, 1.45, 2.15, 0, mr, mg, mb);
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.55, rig.z, yaw, 1.15, 1.1, 1.65, 0, mr * 0.85, mg * 0.85, mb * 0.85);
       // Ivory tusks
-      const cosY = Math.cos(yaw);
-      const sinY = Math.sin(yaw);
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x - sinY * 1.25, y + 1.2, rig.z + cosY * 1.25, yaw, 0.72, 0.14, 0.85, 0.2, 0.90, 0.87, 0.78);
       return n;
     }
 
     if (rig.species === Species.Deer) {
       const [dr, dg, db] = tint(0.58, 0.42, 0.26);
+      if (isDead) {
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.24, rig.z, yaw, 0.72, 0.42, 1.22, 0, dr * 0.8, dg * 0.78, db * 0.78);
+        return n;
+      }
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.78, rig.z, yaw, 0.52, 0.55, 1.15, 0, dr, dg, db);
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.30, rig.z, yaw, 0.42, 0.60, 0.92, 0, dr * 0.8, dg * 0.8, db * 0.8);
       return n;
@@ -602,6 +624,10 @@ export class WebGpuRenderer {
       rig.species === Species.CaveLion ? tint(0.72, 0.57, 0.34) :
       rig.species === Species.Hyena ? tint(0.50, 0.42, 0.31) :
       tint(0.45, 0.46, 0.49);
+    if (isDead) {
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.20, rig.z, yaw, 0.68, 0.36, 1.16, 0, pr * 0.8, pg * 0.78, pb * 0.78);
+      return n;
+    }
     n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.52, rig.z, yaw, 0.54, 0.52, 1.12, 0, pr, pg, pb);
     return n;
   }

@@ -34,6 +34,13 @@
       background: rgba(18, 14, 11, 0.62); border: 1px solid rgba(224, 198, 160, 0.22);
       font-size: 12px; letter-spacing: 0.04em; color: #e2d1b6; pointer-events: none;
     }
+    #lineage-banner {
+      position: fixed; left: 50%; top: 18%; transform: translateX(-50%);
+      padding: 12px 22px; border-radius: 8px;
+      background: rgba(24, 11, 9, 0.86); border: 1px solid rgba(210, 96, 68, 0.55);
+      color: #f4d6c4; font-size: 15px; font-weight: 600; letter-spacing: 0.06em;
+      text-align: center; pointer-events: none; opacity: 0; transition: opacity 0.45s ease;
+    }
     #dev-drawer {
       display: none; position: fixed; left: 14px; top: 14px;
       padding: 10px 12px; border-radius: 6px;
@@ -73,6 +80,7 @@
   <div id="world-labels"></div>
   <div id="reticle"></div>
   <div id="target-cue"></div>
+  <div id="lineage-banner"></div>
   <div id="hands-bar">L: empty   |   R: empty</div>
   <div id="dev-drawer"></div>
 
