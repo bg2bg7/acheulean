@@ -104,10 +104,18 @@ export class DiegeticHud {
     if (coldAlpha > 0.02) shadows.push(`inset 0 0 90px rgba(110, 175, 235, ${coldAlpha.toFixed(2)})`);
     if (heatAlpha > 0.02) shadows.push(`inset 0 0 90px rgba(240, 145, 55, ${heatAlpha.toFixed(2)})`);
     if (distress > 0.02) shadows.push(`inset 0 0 110px rgba(155, 28, 22, ${distress.toFixed(2)})`);
+    if (state.viewerUnderwater) {
+      shadows.push("inset 0 0 180px rgba(18, 74, 108, 0.58)");
+      if (state.viewerBreathFrac < 0.65) {
+        const suffocate = Math.min(0.85, (0.65 - state.viewerBreathFrac) * 1.35 * pulse);
+        shadows.push(`inset 0 0 160px rgba(8, 18, 32, ${suffocate.toFixed(2)})`);
+      }
+    }
     if (bleedAlpha > 0.02) {
       shadows.push(`inset 0 0 130px rgba(175, 16, 12, ${Math.min(0.82, bleedAlpha).toFixed(2)})`);
     }
     this.vignetteEl.style.boxShadow = shadows.join(", ");
+    this.vignetteEl.style.background = state.viewerUnderwater ? "rgba(18, 78, 108, 0.24)" : "transparent";
 
     const monoSat = hed && hed.monotony > 55 ? Math.max(0.45, 1 - (hed.monotony - 55) / 80) : 1;
     const woundDesat = state.viewerAlive ? (woundSeverity > 0.65 ? Math.max(0.4, 1 - (woundSeverity - 0.65) * 1.4) : 1) : 0.25;
@@ -172,12 +180,14 @@ export class DiegeticHud {
       const effT = mc ? mc.effectiveTempC.toFixed(1) : state.ambientTempC.toFixed(1);
       const shelter = mc ? `${mc.shaded ? "Shade " : ""}${mc.windSheltered ? "Windbreak " : ""}${mc.onBedding ? "Bedding" : ""}` : "";
       const hpPct = Math.round(state.viewerHealthFrac * 100);
+      const breathPct = Math.round(state.viewerBreathFrac * 100);
       const bleedStr = state.viewerBleeding > 0.05 ? ` · Bleed ${state.viewerBleeding.toFixed(1)}/s` : "";
+      const breathStr = breathPct < 100 ? ` · Breath ${breathPct}%` : "";
       this.devEl.textContent =
         `ACHEULEAN WebGPU · ${fps.toFixed(0)} FPS · ${loadedChunks} chunks\n` +
         `Tick ${state.tick} · ${seasonStr} · ${weatherStr} · ${state.ambientTempC.toFixed(1)}C (eff ${effT}C)\n` +
         `Shelter: ${shelter || "exposed"} · Entities: ${state.rigs.length}\n` +
-        `Viewer #${state.viewerEntityId} (${state.actorNames[state.viewerEntityId] ?? "?"}) · HP ${hpPct}%${bleedStr}`;
+        `Viewer #${state.viewerEntityId} (${state.actorNames[state.viewerEntityId] ?? "?"}) · HP ${hpPct}%${bleedStr}${breathStr}`;
     }
   }
 }

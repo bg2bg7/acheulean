@@ -58,7 +58,26 @@ describe("Playtest Fixes: Varied Worldgen, Hillside Cave Spawn, and Combat/Death
     }
     expect(hasSolidRoof).toBe(true);
 
-    // 3. Verify populated band spawns on walkable air floor inside the cave and stays alive
+    // 3. Verify cave opens onto a dry, walkable Home Basin (no water or immediate cliff blocking exit)
+    for (let dx = 5; dx <= 28; dx++) {
+      const tx = campCenter.x + dx;
+      const tz = campCenter.z;
+      let surfY = 0;
+      let surfBlock = BlockId.Air;
+      for (let y = WORLD_Y - 2; y >= 1; y--) {
+        const b = getBlockId(buffers, tx, y, tz);
+        if (b !== BlockId.Air) {
+          surfY = y;
+          surfBlock = b;
+          break;
+        }
+      }
+      expect(surfBlock).not.toBe(BlockId.Water);
+      expect(surfY).toBeLessThanOrEqual(campCenter.y + 4);
+      expect(surfY).toBeGreaterThanOrEqual(campCenter.y - 6);
+    }
+
+    // 4. Verify populated band spawns on walkable air floor inside the cave and stays alive
     const sim = new Simulation({ seed: 1337, worldMode: "valley", populateBand: true });
     const player = sim.pool.records.get(sim.pool.playerEntityId)!;
     expect(player).toBeDefined();

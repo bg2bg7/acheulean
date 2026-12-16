@@ -447,18 +447,41 @@ export class Simulation {
       hostileTribe ? hostileTribe.id : 0,
     );
 
-    // Swept AABB physics (Y -> X -> Z) for all living entities (zero per-entity object alloc)
+    // Swept AABB physics (Y -> X -> Z) + water buoyancy/drag + AI & animal water aversion
     for (const actor of this.pool.records.values()) {
       if (!actor.alive) continue;
-      readPhysicsBodyInto(this.pool, actor.id, this.scratchBody);
+      const id = actor.id;
+      const fx = Math.floor(this.pool.x[id]!);
+      const fy = Math.floor(this.pool.y[id]!);
+      const fz = Math.floor(this.pool.z[id]!);
+      const feetBlock = getBlockId(this.buffers, fx, fy, fz);
+      const belowBlock = getBlockId(this.buffers, fx, fy - 1, fz);
+      const waistBlock = getBlockId(this.buffers, fx, Math.floor(this.pool.y[id]! + this.pool.height[id]! * 0.55), fz);
+      const inWater = (feetBlock === BlockId.Water || waistBlock === BlockId.Water) && belowBlock !== BlockId.LogCrossing;
+
+      // Universal AI & animal water awareness: skirt around water on land, swim to nearest bank if immersed
+      if (actor.controller !== ControllerKind.Player) {
+        this.applyAiWaterAwareness(id, inWater, waistBlock === BlockId.Water);
+      }
+
+      if (inWater) {
+        // Horizontal water drag and buoyancy counteracting gravity
+        this.pool.vx[id] = this.pool.vx[id]! * 0.68;
+        this.pool.vz[id] = this.pool.vz[id]! * 0.68;
+        // Buoyancy cancels most of gravity so entities tread/sink slowly instead of plummeting
+        this.pool.vy[id] = Math.max(-1.6, Math.min(4.6, this.pool.vy[id]! + 1.05));
+      }
+
+      readPhysicsBodyInto(this.pool, id, this.scratchBody);
       stepSweptAABB(this.buffers, this.scratchBody);
-      writePhysicsBody(this.pool, actor.id, this.scratchBody);
-      // Ground/air horizontal damping so knockback impulses settle cleanly instead of sliding indefinitely
-      const damp = this.scratchBody.grounded ? 0.72 : 0.92;
-      const nvx = this.pool.vx[actor.id]! * damp;
-      const nvz = this.pool.vz[actor.id]! * damp;
-      this.pool.vx[actor.id] = Math.abs(nvx) < 0.05 ? 0 : nvx;
-      this.pool.vz[actor.id] = Math.abs(nvz) < 0.05 ? 0 : nvz;
+      writePhysicsBody(this.pool, id, this.scratchBody);
+
+      // Ground/water/air horizontal damping so knockback impulses settle cleanly instead of sliding indefinitely
+      const damp = inWater ? 0.76 : this.scratchBody.grounded ? 0.72 : 0.92;
+      const nvx = this.pool.vx[id]! * damp;
+      const nvz = this.pool.vz[id]! * damp;
+      this.pool.vx[id] = Math.abs(nvx) < 0.05 ? 0 : nvx;
+      this.pool.vz[id] = Math.abs(nvz) < 0.05 ? 0 : nvz;
     }
 
     // Survival, micro-climate, bleeding & deaths
@@ -581,9 +604,20 @@ export class Simulation {
           this.pool.vx[pid] = act.vx * mult;
           this.pool.vz[pid] = act.vz * mult;
           if (act.stealth !== undefined) player.stealth = act.stealth;
-          if (act.jump && this.pool.grounded[pid] === 1) {
-            this.pool.vy[pid] = 9.2;
-            this.pool.grounded[pid] = 0;
+          if (act.jump) {
+            const pfx = Math.floor(this.pool.x[pid]!);
+            const pfy = Math.floor(this.pool.y[pid]!);
+            const pfz = Math.floor(this.pool.z[pid]!);
+            const inWater =
+              getBlockId(this.buffers, pfx, pfy, pfz) === BlockId.Water ||
+              getBlockId(this.buffers, pfx, Math.floor(this.pool.y[pid]! + 0.8), pfz) === BlockId.Water;
+            if (inWater) {
+              this.pool.vy[pid] = Math.max(this.pool.vy[pid]!, 4.2);
+              this.pool.grounded[pid] = 0;
+            } else if (this.pool.grounded[pid] === 1) {
+              this.pool.vy[pid] = 9.2;
+              this.pool.grounded[pid] = 0;
+            }
           }
           break;
         }
@@ -783,6 +817,93 @@ export class Simulation {
         );
       }
     }
+  }
+
+  /**
+   * Universal water awareness for all non-player actors (bandmates, raiders, herbivores, predators):
+   * - On dry land: probes ahead for BlockId.Water (respecting LogCrossing bridges) and steers along the bank.
+   * - In water: swims upward to stay afloat and steers toward the nearest dry bank to climb out.
+   */
+  private applyAiWaterAwareness(id: number, inWater: boolean, waistInWater: boolean): void {
+    const x = this.pool.x[id]!;
+    const y = this.pool.y[id]!;
+    const z = this.pool.z[id]!;
+    const vx = this.pool.vx[id]!;
+    const vz = this.pool.vz[id]!;
+    const fy = Math.floor(y);
+
+    const isWaterHazard = (wx: number, wz: number): boolean => {
+      const ix = Math.floor(wx);
+      const iz = Math.floor(wz);
+      const b0 = getBlockId(this.buffers, ix, fy, iz);
+      const bm1 = getBlockId(this.buffers, ix, fy - 1, iz);
+      if (b0 === BlockId.LogCrossing || bm1 === BlockId.LogCrossing) return false;
+      if (b0 === BlockId.Water || bm1 === BlockId.Water) return true;
+      if (b0 === BlockId.Air && bm1 === BlockId.Air) {
+        return getBlockId(this.buffers, ix, fy - 2, iz) === BlockId.Water;
+      }
+      return false;
+    };
+
+    if (inWater) {
+      // Actively swim upward so AI & animals never passively sink and drown
+      if (waistInWater || this.pool.breath[id]! < 95) {
+        this.pool.vy[id] = Math.max(this.pool.vy[id]!, 3.8);
+      }
+      // Seek nearest dry bank in 8 compass directions
+      const speed = Math.max(3.2, Math.hypot(vx, vz));
+      for (const dist of [2.5, 5.0, 8.0]) {
+        for (let k = 0; k < 8; k++) {
+          const ang = (k * Math.PI) / 4;
+          const nx = x + Math.cos(ang) * dist;
+          const nz = z + Math.sin(ang) * dist;
+          const ix = Math.floor(nx);
+          const iz = Math.floor(nz);
+          const bAt = getBlockId(this.buffers, ix, fy, iz);
+          const bAbove = getBlockId(this.buffers, ix, fy + 1, iz);
+          const bBelow = getBlockId(this.buffers, ix, fy - 1, iz);
+          const isDryBank =
+            bAt !== BlockId.Water &&
+            bAbove !== BlockId.Water &&
+            (isBlockSolid(bBelow) || isBlockSolid(bAt));
+          if (isDryBank) {
+            this.pool.vx[id] = Math.cos(ang) * speed;
+            this.pool.vz[id] = Math.sin(ang) * speed;
+            this.pool.yaw[id] = ang;
+            return;
+          }
+        }
+      }
+      return;
+    }
+
+    const speed = Math.hypot(vx, vz);
+    if (speed < 0.2) return;
+    const dirX = vx / speed;
+    const dirZ = vz / speed;
+    const probeDist = 1.45;
+    if (!isWaterHazard(x + dirX * probeDist, z + dirZ * probeDist)) {
+      return;
+    }
+
+    // Water directly ahead -> try skirting along the bank at progressive turn angles
+    const baseAngle = Math.atan2(dirZ, dirX);
+    const offsets = [0.95, -0.95, 1.75, -1.75, 2.45, -2.45];
+    for (const off of offsets) {
+      const ang = baseAngle + off;
+      const cx = Math.cos(ang);
+      const cz = Math.sin(ang);
+      if (!isWaterHazard(x + cx * probeDist, z + cz * probeDist)) {
+        this.pool.vx[id] = cx * speed * 0.85;
+        this.pool.vz[id] = cz * speed * 0.85;
+        this.pool.yaw[id] = ang;
+        return;
+      }
+    }
+
+    // Cornered by water on all forward/side probes -> stop at the bank
+    this.pool.vx[id] = 0;
+    this.pool.vz[id] = 0;
   }
 
   private log(kind: string, detail: string): void {

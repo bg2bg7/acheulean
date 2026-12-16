@@ -172,6 +172,7 @@ export interface EntityPool {
   bodyTempC: Float32Array;
   bleedRate: Float32Array; // Health lost per second
   morale: Float32Array;    // 0..100
+  breath: Float32Array;    // 0..100 (drains underwater, drowning damage at 0)
 
   // Bookkeeping & Recyclable Slot Free-Lists
   active: Uint8Array;
@@ -211,6 +212,7 @@ export function createEntityPool(): EntityPool {
     bodyTempC: new Float32Array(MAX_ENTITIES),
     bleedRate: new Float32Array(MAX_ENTITIES),
     morale: new Float32Array(MAX_ENTITIES),
+    breath: new Float32Array(MAX_ENTITIES),
     active: new Uint8Array(MAX_ENTITIES),
     records: new Map(),
     genealogy: new Map(),
@@ -302,6 +304,7 @@ export function spawnActor(pool: EntityPool, opts: SpawnActorOptions): ActorReco
   pool.bodyTempC[id] = 37.0;
   pool.bleedRate[id] = 0;
   pool.morale[id] = 100;
+  pool.breath[id] = 100;
 
   const controller = opts.playerId ? ControllerKind.Player : (opts.controller ?? ControllerKind.AI);
   const playerId = controller === ControllerKind.Player ? (opts.playerId ?? "local") : null;

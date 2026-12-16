@@ -18,6 +18,13 @@ export interface ViewerSlotSummary {
   readonly wetness: number;
 }
 
+export interface HearthVisualSummary {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly lit: boolean;
+}
+
 export interface ServerStateFrame {
   readonly type: "state";
   readonly tick: number;
@@ -32,9 +39,12 @@ export interface ServerStateFrame {
   readonly viewerAlive: boolean;
   readonly viewerHealthFrac: number;
   readonly viewerBleeding: number;
+  readonly viewerBreathFrac: number;
+  readonly viewerUnderwater: boolean;
   readonly lineageExtinct: boolean;
   readonly viewerEyeHeight: number;
   readonly rigs: ReadonlyArray<RigInstance>;
+  readonly hearths: ReadonlyArray<HearthVisualSummary>;
   readonly actorNames: Record<number, string>;
   readonly bloodDecals: ReadonlyArray<Readonly<BloodDecal>>;
   readonly activeUtterances: ReadonlyArray<Readonly<ProtoUtterance>>;

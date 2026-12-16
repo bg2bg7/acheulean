@@ -1,3 +1,4 @@
+import { BlockId } from "../blocks.ts";
 import { TICK_DT, type WorldClockState } from "../clock.ts";
 import { decayFoodFreshness } from "../items/food.ts";
 import {
@@ -5,7 +6,7 @@ import {
   getEffectiveInsulation,
   wetInventory,
 } from "../items/inventory.ts";
-import type { WorldBuffers } from "../world/buffers.ts";
+import { getBlockId, type WorldBuffers } from "../world/buffers.ts";
 import { evaluateMicroclimate } from "../world/microclimate.ts";
 import { StorageKind, addBloodDecal, type WorldOverlays } from "../world/overlays.ts";
 import { expressPhenotype } from "./genetics.ts";
@@ -158,6 +159,22 @@ export function stepSurvival(
       if (pool.stamina[id]! > staminaCap) {
         pool.stamina[id] = staminaCap;
       }
+    }
+
+    // Underwater breath & drowning (applies to humans and fauna alike)
+    const headBlock = getBlockId(
+      buffers,
+      Math.floor(ax),
+      Math.floor(ay + Math.max(0.4, pool.height[id]! - 0.22)),
+      Math.floor(az),
+    );
+    if (headBlock === BlockId.Water) {
+      pool.breath[id] = Math.max(0, pool.breath[id]! - 6.8 * TICK_DT);
+      if (pool.breath[id]! <= 0) {
+        pool.health[id] = Math.max(0, pool.health[id]! - 14.0 * TICK_DT);
+      }
+    } else if (pool.breath[id]! < 100) {
+      pool.breath[id] = Math.min(100, pool.breath[id]! + 28.0 * TICK_DT);
     }
 
     // Bleeding & blood-splatter decals

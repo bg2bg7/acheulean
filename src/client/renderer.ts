@@ -85,6 +85,7 @@ export class WebGpuRenderer {
 
   private readonly worldBoxData = new Float32Array(MAX_BOX_INSTANCES * FLOATS_PER_BOX);
   private readonly handBoxData = new Float32Array(64 * FLOATS_PER_BOX);
+  private readonly rigAnimState = new Map<number, { x: number; z: number; phase: number; speed: number }>();
 
   private lastViewProj = new Float32Array(16);
 
@@ -355,8 +356,8 @@ export class WebGpuRenderer {
     boxU[19] = timeSec;
     this.device.queue.writeBuffer(this.worldBoxUniformBuf, 0, boxU);
 
-    // Build instanced entity rigs & blood decals
-    const worldBoxCount = state ? this.packWorldBoxes(state) : 0;
+    // Build instanced entity rigs, 1-voxel campfires & blood decals
+    const worldBoxCount = state ? this.packWorldBoxes(state, timeSec) : 0;
     if (worldBoxCount > 0) {
       this.device.queue.writeBuffer(
         this.worldBoxInstBuf,
@@ -484,10 +485,99 @@ export class WebGpuRenderer {
     return count + 1;
   }
 
-  private packWorldBoxes(state: ServerStateFrame): number {
+  private packWorldBoxes(state: ServerStateFrame, timeSec: number): number {
     let n = 0;
 
-    // Blood decals on top voxel faces
+    // 1. Detailed 1-voxel Minecraft-style campfires (stone ring, crossed logs, embers, flickering flames, sparks, smoke)
+    for (const h of state.hearths) {
+      const cx = h.x + 0.5;
+      const by = h.y;
+      const cz = h.z + 0.5;
+
+      // Perimeter hearth stones (6 low cobblestones within 1x1 voxel)
+      for (let i = 0; i < 6; i++) {
+        const ang = (i * Math.PI) / 3 + 0.25;
+        const sx = cx + Math.cos(ang) * 0.39;
+        const sz = cz + Math.sin(ang) * 0.39;
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, sx, by + 0.08, sz, ang, 0.20, 0.16, 0.16, 0, 0.34, 0.33, 0.32);
+      }
+
+      // Crossed charred campfire logs (lower pair + upper perpendicular pair)
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, cx, by + 0.09, cz - 0.18, 0.08, 0.82, 0.14, 0.15, 0, 0.26, 0.16, 0.10);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, cx, by + 0.09, cz + 0.18, -0.06, 0.82, 0.14, 0.15, 0, 0.23, 0.14, 0.09);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, cx - 0.18, by + 0.20, cz, Math.PI * 0.5 + 0.07, 0.78, 0.13, 0.14, 0, 0.22, 0.13, 0.08);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, cx + 0.18, by + 0.20, cz, Math.PI * 0.5 - 0.08, 0.78, 0.13, 0.14, 0, 0.25, 0.15, 0.09);
+
+      if (h.lit) {
+        const flick1 = 0.5 + 0.5 * Math.sin(timeSec * 12.5 + cx * 1.7);
+        const flick2 = 0.5 + 0.5 * Math.cos(timeSec * 17.0 + cz * 2.3);
+
+        // Glowing ember bed at the center of the logs
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, cx, by + 0.13, cz, 0.3, 0.44, 0.11, 0.44, 0, 0.96, 0.28 + flick1 * 0.14, 0.05, 0.95);
+
+        // Outer deep-orange flame tongue
+        const swayX = Math.sin(timeSec * 9.5 + cx) * 0.05;
+        const swayZ = Math.cos(timeSec * 8.2 + cz) * 0.05;
+        n = this.pushBox(
+          this.worldBoxData, n, MAX_BOX_INSTANCES,
+          cx + swayX, by + 0.38 + flick1 * 0.07, cz + swayZ,
+          timeSec * 1.4, 0.34, 0.46 + flick1 * 0.18, 0.34, swayX * 1.2,
+          0.98, 0.36, 0.06, 1.0,
+        );
+        // Mid bright-amber flame
+        n = this.pushBox(
+          this.worldBoxData, n, MAX_BOX_INSTANCES,
+          cx - swayZ * 0.8, by + 0.44 + flick2 * 0.08, cz + swayX * 0.8,
+          -timeSec * 1.8 + 0.7, 0.24, 0.38 + flick2 * 0.16, 0.24, -swayZ,
+          1.0, 0.64, 0.12, 1.0,
+        );
+        // Inner white-yellow hot core
+        n = this.pushBox(
+          this.worldBoxData, n, MAX_BOX_INSTANCES,
+          cx, by + 0.34 + flick1 * 0.04, cz,
+          timeSec * 2.2, 0.15, 0.26 + flick2 * 0.08, 0.15, 0,
+          1.0, 0.92, 0.52, 1.0,
+        );
+
+        // 3 rising glowing sparks
+        for (let s = 0; s < 3; s++) {
+          const p = (timeSec * 0.55 + s * 0.333) % 1.0;
+          const sy = by + 0.32 + p * 0.95;
+          const rad = 0.14 * (1 - p * 0.4);
+          const ang = timeSec * 2.4 + s * 2.1;
+          const sz = 0.045 * (1 - p * 0.55);
+          n = this.pushBox(
+            this.worldBoxData, n, MAX_BOX_INSTANCES,
+            cx + Math.cos(ang) * rad + state.windX * p * 0.22,
+            sy,
+            cz + Math.sin(ang) * rad + state.windZ * p * 0.22,
+            ang, sz, sz, sz, 0,
+            1.0, 0.72 - p * 0.35, 0.16, 1.0,
+          );
+        }
+
+        // 3 drifting smoke puffs above the fire
+        for (let k = 0; k < 3; k++) {
+          const p = (timeSec * 0.24 + k * 0.333) % 1.0;
+          const py = by + 0.82 + p * 1.65;
+          const driftX = state.windX * p * 0.55 + Math.sin(timeSec * 1.5 + k * 2.0) * 0.08;
+          const driftZ = state.windZ * p * 0.55 + Math.cos(timeSec * 1.3 + k * 2.0) * 0.08;
+          const size = 0.14 + p * 0.18;
+          const shade = 0.24 + p * 0.12;
+          n = this.pushBox(
+            this.worldBoxData, n, MAX_BOX_INSTANCES,
+            cx + driftX, py, cz + driftZ,
+            p * 1.2 + k, size, size * 0.72, size, 0,
+            shade, shade, shade * 1.04, 0,
+          );
+        }
+      } else {
+        // Cold ash bed
+        n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, cx, by + 0.10, cz, 0.3, 0.42, 0.08, 0.42, 0, 0.22, 0.21, 0.20, 0);
+      }
+    }
+
+    // 2. Blood decals on top voxel faces
     for (const d of state.bloodDecals) {
       n = this.pushBox(
         this.worldBoxData,
@@ -507,15 +597,31 @@ export class WebGpuRenderer {
       );
     }
 
-    // Other entities' modular voxel rigs (skip viewer's own body in first-person)
+    // 3. Other entities' modular voxel rigs (skip viewer's own body in first-person)
     for (const rig of state.rigs) {
       if (rig.entityId === state.viewerEntityId) continue;
-      n = this.packEntityRig(rig, n);
+      n = this.packEntityRig(rig, timeSec, n);
     }
     return n;
   }
 
-  private packEntityRig(rig: RigInstance, n: number): number {
+  private packEntityRig(rig: RigInstance, timeSec: number, n: number): number {
+    // Update client-side walk phase & smoothed speed from XZ displacement
+    let anim = this.rigAnimState.get(rig.entityId);
+    if (!anim) {
+      anim = { x: rig.x, z: rig.z, phase: rig.entityId * 1.3, speed: 0 };
+      this.rigAnimState.set(rig.entityId, anim);
+    } else {
+      const moved = Math.hypot(rig.x - anim.x, rig.z - anim.z);
+      anim.x = rig.x;
+      anim.z = rig.z;
+      const instSpeed = Math.min(1.0, moved * 6.5);
+      anim.speed = anim.speed * 0.82 + instSpeed * 0.18;
+      if (moved > 0.001) {
+        anim.phase += moved * 3.8;
+      }
+    }
+
     const blood = ((rig.conditionTint16 >> 4) & 0xf) / 15;
     const wet = ((rig.conditionTint16 >> 12) & 0xf) / 15;
     const wetDark = 1 - wet * 0.25;
@@ -528,6 +634,22 @@ export class WebGpuRenderer {
     const y = rig.y;
     const yaw = -rig.yaw + Math.PI * 0.5;
     const isDead = rig.state === ActorState.Dead;
+    const stride = isDead ? 0 : Math.sin(anim.phase) * Math.min(1, anim.speed * 1.4);
+    const bob = isDead ? 0 : Math.abs(Math.sin(anim.phase)) * 0.055 * Math.min(1, anim.speed * 1.4);
+    const idleBreath = isDead ? 0 : Math.sin(timeSec * 2.4 + rig.entityId * 1.7) * 0.015;
+
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const side = (dx: number, dz: number): [number, number] => [
+      rig.x + dx * cosY - dz * sinY,
+      rig.z + dx * sinY + dz * cosY,
+    ];
+
+    // Ground contact shadow beneath every living entity
+    if (!isDead) {
+      const shadowR = rig.species === Species.Mammoth ? 1.55 : rig.species === Species.Human ? 0.55 : 0.72;
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.02, rig.z, yaw, shadowR, 0.02, shadowR * 1.15, 0, 0.06, 0.06, 0.06);
+    }
 
     if (rig.species === Species.Human) {
       const [sr, sg, sb] = tint(0.76, 0.56, 0.42);
@@ -535,15 +657,7 @@ export class WebGpuRenderer {
       const [tr, tg, tb] = hasFur ? tint(0.46, 0.31, 0.20) : tint(0.72, 0.52, 0.38);
       const [lr, lg, lb] = rig.limbPalettes[6] > 0 ? tint(0.38, 0.26, 0.17) : [sr, sg, sb];
 
-      const cosY = Math.cos(yaw);
-      const sinY = Math.sin(yaw);
-      const side = (dx: number, dz: number): [number, number] => [
-        rig.x + dx * cosY - dz * sinY,
-        rig.z + dx * sinY + dz * cosY,
-      ];
-
       if (isDead) {
-        // Collapsed human corpse lying flat on the ground
         const [hx, hz] = side(0, 0.56);
         const [lx, lz] = side(0, -0.58);
         n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.14, rig.z, yaw, 0.52, 0.26, 0.68, 0, tr * 0.85, tg * 0.8, tb * 0.8);
@@ -552,40 +666,42 @@ export class WebGpuRenderer {
         return n;
       }
 
-      // Legs
-      const [llx, llz] = side(-0.14, 0);
-      const [rlx, rlz] = side(0.14, 0);
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, llx, y + 0.36, llz, yaw, 0.20, 0.72, 0.22, 0, lr, lg, lb);
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rlx, y + 0.36, rlz, yaw, 0.20, 0.72, 0.22, 0, lr, lg, lb);
+      const legSwing = stride * 0.62;
+      const armSwing = -stride * 0.52;
+      const combatThrust = rig.state === ActorState.Combat ? Math.sin(timeSec * 10.0 + rig.entityId) * 0.45 : 0;
+      const crouchY = rig.state === ActorState.Stalk ? -0.10 : 0;
+
+      // Articulated legs (pivoting around hip y + 0.72)
+      const [llx, llz] = side(-0.14, Math.sin(legSwing) * 0.24);
+      const [rlx, rlz] = side(0.14, Math.sin(-legSwing) * 0.24);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, llx, y + 0.36 + crouchY * 0.5, llz, yaw, 0.20, 0.72, 0.22, legSwing, lr, lg, lb);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rlx, y + 0.36 + crouchY * 0.5, rlz, yaw, 0.20, 0.72, 0.22, -legSwing, lr, lg, lb);
       // Torso
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 1.04, rig.z, yaw, 0.46, 0.64, 0.26, 0, tr, tg, tb);
-      // Head
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 1.56, rig.z, yaw, 0.34, 0.34, 0.34, 0, sr, sg, sb);
-      // Arms
-      const [lax, laz] = side(-0.33, 0);
-      const [rax, raz] = side(0.33, 0);
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, lax, y + 1.02, laz, yaw, 0.16, 0.58, 0.18, 0, sr, sg, sb);
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rax, y + 1.02, raz, yaw, 0.16, 0.58, 0.18, 0, sr, sg, sb);
+      const torsoY = y + 1.04 + bob + idleBreath + crouchY;
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, torsoY, rig.z, yaw, 0.46, 0.64, 0.26, crouchY * -1.4, tr, tg, tb);
+      // Head + hair cap
+      const headY = y + 1.56 + bob + idleBreath * 1.2 + crouchY;
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, headY, rig.z, yaw, 0.34, 0.34, 0.34, 0, sr, sg, sb);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, headY + 0.14, rig.z, yaw, 0.36, 0.11, 0.36, 0, 0.16, 0.11, 0.08);
+      // Articulated arms
+      const leftArmPitch = -armSwing;
+      const rightArmPitch = rig.state === ActorState.Combat ? 0.85 + combatThrust : armSwing;
+      const [lax, laz] = side(-0.33, Math.sin(leftArmPitch) * 0.18);
+      const [rax, raz] = side(0.33, Math.sin(rightArmPitch) * 0.18);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, lax, torsoY - 0.02, laz, yaw, 0.16, 0.58, 0.18, leftArmPitch, sr, sg, sb);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rax, torsoY - 0.02, raz, yaw, 0.16, 0.58, 0.18, rightArmPitch, sr, sg, sb);
+
       // Held main-hand spear/tool visual
       if (rig.sockets.mainHand > 0) {
-        const [wx, wz] = side(0.36, -0.35);
         const isSpear = rig.sockets.mainHand === ItemTypeId.FlintSpear || rig.sockets.mainHand === ItemTypeId.WoodenSpear;
-        const combatPitch = rig.state === ActorState.Combat ? 1.1 : 0.35;
+        const thrustForward = rig.state === ActorState.Combat ? 0.38 + combatThrust * 0.28 : 0.24 + Math.sin(rightArmPitch) * 0.18;
+        const [wx, wz] = side(0.36, thrustForward);
+        const weaponPitch = isSpear ? (rig.state === ActorState.Combat ? 1.22 + combatThrust * 0.25 : 0.38 + rightArmPitch * 0.4) : rightArmPitch;
         n = this.pushBox(
-          this.worldBoxData,
-          n,
-          MAX_BOX_INSTANCES,
-          wx,
-          y + 1.05,
-          wz,
-          yaw,
-          0.07,
-          isSpear ? 1.55 : 0.24,
-          0.07,
-          isSpear ? combatPitch : 0,
-          0.45,
-          0.32,
-          0.18,
+          this.worldBoxData, n, MAX_BOX_INSTANCES,
+          wx, torsoY + 0.03, wz,
+          yaw, 0.07, isSpear ? 1.55 : 0.24, 0.07, weaponPitch,
+          0.45, 0.32, 0.18,
         );
       }
       return n;
@@ -593,18 +709,38 @@ export class WebGpuRenderer {
 
     if (rig.species === Species.Mammoth) {
       const [mr, mg, mb] = tint(0.32, 0.21, 0.14);
-      const cosY = Math.cos(yaw);
-      const sinY = Math.sin(yaw);
       if (isDead) {
-        // Fallen mammoth carcass collapsed on its side
         n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.58, rig.z, yaw, 1.95, 1.05, 2.25, 0, mr * 0.8, mg * 0.78, mb * 0.78);
         n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x - sinY * 1.25, y + 0.32, rig.z + cosY * 1.25, yaw, 0.72, 0.14, 0.85, 0, 0.86, 0.82, 0.72);
         return n;
       }
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 1.45, rig.z, yaw, 1.45, 1.45, 2.15, 0, mr, mg, mb);
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.55, rig.z, yaw, 1.15, 1.1, 1.65, 0, mr * 0.85, mg * 0.85, mb * 0.85);
-      // Ivory tusks
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x - sinY * 1.25, y + 1.2, rig.z + cosY * 1.25, yaw, 0.72, 0.14, 0.85, 0.2, 0.90, 0.87, 0.78);
+
+      const legSwing = stride * 0.42;
+      // 4 articulated pillar legs
+      const [flx, flz] = side(-0.46, 0.65 + Math.sin(legSwing) * 0.22);
+      const [frx, frz] = side(0.46, 0.65 + Math.sin(-legSwing) * 0.22);
+      const [blx, blz] = side(-0.46, -0.65 + Math.sin(-legSwing) * 0.22);
+      const [brx, brz] = side(0.46, -0.65 + Math.sin(legSwing) * 0.22);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, flx, y + 0.55, flz, yaw, 0.38, 1.12, 0.40, legSwing, mr * 0.82, mg * 0.82, mb * 0.82);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, frx, y + 0.55, frz, yaw, 0.38, 1.12, 0.40, -legSwing, mr * 0.82, mg * 0.82, mb * 0.82);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, blx, y + 0.55, blz, yaw, 0.38, 1.12, 0.40, -legSwing, mr * 0.82, mg * 0.82, mb * 0.82);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, brx, y + 0.55, brz, yaw, 0.38, 1.12, 0.40, legSwing, mr * 0.82, mg * 0.82, mb * 0.82);
+
+      // Shaggy torso + high shoulder hump
+      const bodyY = y + 1.50 + bob * 1.1 + idleBreath;
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, bodyY, rig.z, yaw, 1.42, 1.28, 2.05, 0, mr, mg, mb);
+      // Domed woolly head
+      const [hx, hz] = side(0, 1.12);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, hx, bodyY + 0.28, hz, yaw, 0.96, 1.05, 0.92, 0, mr * 1.06, mg * 1.04, mb * 1.02);
+      // Swaying trunk
+      const trunkSway = Math.sin(timeSec * 2.2 + rig.entityId) * 0.22 + (rig.state === ActorState.Combat ? 0.55 : 0);
+      const [tx, tz] = side(0, 1.62);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, tx, bodyY - 0.26, tz, yaw, 0.26, 1.15, 0.26, -0.25 + trunkSway, mr * 0.92, mg * 0.90, mb * 0.88);
+      // Twin ivory tusks
+      const [ltX, ltZ] = side(-0.34, 1.68);
+      const [rtX, rtZ] = side(0.34, 1.68);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, ltX, bodyY - 0.16, ltZ, yaw - 0.14, 0.14, 0.15, 1.05, -0.35, 0.92, 0.89, 0.80);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rtX, bodyY - 0.16, rtZ, yaw + 0.14, 0.14, 0.15, 1.05, -0.35, 0.92, 0.89, 0.80);
       return n;
     }
 
@@ -614,8 +750,24 @@ export class WebGpuRenderer {
         n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.24, rig.z, yaw, 0.72, 0.42, 1.22, 0, dr * 0.8, dg * 0.78, db * 0.78);
         return n;
       }
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.78, rig.z, yaw, 0.52, 0.55, 1.15, 0, dr, dg, db);
-      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.30, rig.z, yaw, 0.42, 0.60, 0.92, 0, dr * 0.8, dg * 0.8, db * 0.8);
+
+      const legSwing = stride * 0.65;
+      // 4 slender articulated legs
+      const [flx, flz] = side(-0.18, 0.42 + Math.sin(legSwing) * 0.18);
+      const [frx, frz] = side(0.18, 0.42 + Math.sin(-legSwing) * 0.18);
+      const [blx, blz] = side(-0.18, -0.42 + Math.sin(-legSwing) * 0.18);
+      const [brx, brz] = side(0.18, -0.42 + Math.sin(legSwing) * 0.18);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, flx, y + 0.34, flz, yaw, 0.12, 0.68, 0.12, legSwing, dr * 0.8, dg * 0.8, db * 0.8);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, frx, y + 0.34, frz, yaw, 0.12, 0.68, 0.12, -legSwing, dr * 0.8, dg * 0.8, db * 0.8);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, blx, y + 0.34, blz, yaw, 0.12, 0.68, 0.12, -legSwing, dr * 0.8, dg * 0.8, db * 0.8);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, brx, y + 0.34, brz, yaw, 0.12, 0.68, 0.12, legSwing, dr * 0.8, dg * 0.8, db * 0.8);
+      // Body + neck/head + antlers
+      const bodyY = y + 0.82 + bob + idleBreath;
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, bodyY, rig.z, yaw, 0.48, 0.46, 1.12, 0, dr, dg, db);
+      const [nx, nz] = side(0, 0.58);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, nx, bodyY + 0.36, nz, yaw, 0.24, 0.42, 0.34, 0.15, dr * 1.05, dg * 1.05, db * 1.05);
+      const [ax, az] = side(0, 0.56);
+      n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, ax, bodyY + 0.68, az, yaw, 0.54, 0.22, 0.08, 0, 0.72, 0.64, 0.50);
       return n;
     }
 
@@ -628,7 +780,24 @@ export class WebGpuRenderer {
       n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.20, rig.z, yaw, 0.68, 0.36, 1.16, 0, pr * 0.8, pg * 0.78, pb * 0.78);
       return n;
     }
-    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, y + 0.52, rig.z, yaw, 0.54, 0.52, 1.12, 0, pr, pg, pb);
+
+    const legSwing = stride * 0.62;
+    const [flx, flz] = side(-0.18, 0.36 + Math.sin(legSwing) * 0.16);
+    const [frx, frz] = side(0.18, 0.36 + Math.sin(-legSwing) * 0.16);
+    const [blx, blz] = side(-0.18, -0.36 + Math.sin(-legSwing) * 0.16);
+    const [brx, brz] = side(0.18, -0.36 + Math.sin(legSwing) * 0.16);
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, flx, y + 0.24, flz, yaw, 0.13, 0.48, 0.13, legSwing, pr * 0.82, pg * 0.82, pb * 0.82);
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, frx, y + 0.24, frz, yaw, 0.13, 0.48, 0.13, -legSwing, pr * 0.82, pg * 0.82, pb * 0.82);
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, blx, y + 0.24, blz, yaw, 0.13, 0.48, 0.13, -legSwing, pr * 0.82, pg * 0.82, pb * 0.82);
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, brx, y + 0.24, brz, yaw, 0.13, 0.48, 0.13, legSwing, pr * 0.82, pg * 0.82, pb * 0.82);
+    // Body + snout + wagging tail
+    const bodyY = y + 0.56 + bob + idleBreath;
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, rig.x, bodyY, rig.z, yaw, 0.48, 0.42, 0.96, 0, pr, pg, pb);
+    const [hx, hz] = side(0, 0.62);
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, hx, bodyY + 0.10, hz, yaw, 0.34, 0.30, 0.42, 0, pr * 1.06, pg * 1.05, pb * 1.04);
+    const tailWag = Math.sin(timeSec * 5.0 + rig.entityId) * 0.25;
+    const [tx, tz] = side(tailWag * 0.2, -0.62);
+    n = this.pushBox(this.worldBoxData, n, MAX_BOX_INSTANCES, tx, bodyY + 0.08, tz, yaw + tailWag, 0.10, 0.12, 0.44, -0.35, pr * 0.78, pg * 0.78, pb * 0.78);
     return n;
   }
 

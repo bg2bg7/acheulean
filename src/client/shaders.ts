@@ -104,27 +104,114 @@ fn vsMain(@location(0) u0: u32, @location(1) u1: u32) -> VsOut {
   return out;
 }
 
+fn hash2(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+}
+
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
-  // Subtle procedural voxel surface grain (16x16 texel feel without texture atlas files)
-  let cell = floor(in.uv * 8.0);
-  let hash = fract(sin(dot(cell + floor(in.worldPos.xz), vec2<f32>(12.9898, 78.233))) * 43758.5453);
-  let grain = 0.92 + hash * 0.16;
+  // Hearths (9 = unlit, 10 = lit) are rendered as detailed 1-voxel campfire assemblies in BOX_WGSL
+  if (in.texId == 9u || in.texId == 10u) {
+    discard;
+  }
 
-  // Flickering warm firelight vs. cool day/night skylight
-  let flicker = 0.93 + 0.07 * sin(frame.cameraPos.w * 11.0 + in.worldPos.x * 1.7 + in.worldPos.z * 2.3);
+  let t = frame.cameraPos.w;
+  let uv = fract(in.uv);
+  let cell16 = floor(uv * 16.0);
+  let blockSeed = floor(in.worldPos.xz) * 0.37 + floor(in.worldPos.y) * 0.71;
+  let n16 = hash2(cell16 + blockSeed);
+  let n8 = hash2(floor(uv * 8.0) + blockSeed * 0.5);
+
+  var albedo = in.color;
+  var grain = 0.90 + n16 * 0.18;
+
+  if (in.texId == 1u || in.texId == 21u) {
+    // Limestone strata & subtle rock cracks
+    let strata = sin((in.worldPos.y * 2.8) + n8 * 1.4) * 0.06;
+    let crack = select(1.0, 0.78, n16 > 0.93);
+    albedo = albedo * (1.0 + strata) * crack;
+  } else if (in.texId == 3u) {
+    if (in.normalIdx == 2u) {
+      // Grass top: clumped blades + subtle warm/cool variation
+      let tuft = mix(0.88, 1.14, n16);
+      albedo = albedo * tuft;
+    } else if (in.normalIdx != 3u) {
+      // Grass side: overhanging green grass lip on top ~24% of voxel
+      let lip = 0.76 + (hash2(vec2<f32>(cell16.x, blockSeed.x)) - 0.5) * 0.14;
+      if (uv.y > lip) {
+        albedo = vec3<f32>(0.34, 0.47, 0.23) * faceShade(in.normalIdx) * (0.9 + n16 * 0.2);
+      } else {
+        // Pebbled dirt underneath
+        albedo = albedo * select(1.0, 0.82, n16 > 0.86);
+      }
+    }
+  } else if (in.texId == 2u || in.texId == 17u) {
+    // Dirt & clay: organic clods/pebbles
+    albedo = albedo * select(0.95 + n8 * 0.12, 0.78, n16 > 0.88);
+  } else if (in.texId == 6u || in.texId == 24u) {
+    // Log: vertical bark grooves on sides, concentric rings on ends
+    if (in.normalIdx == 2u || in.normalIdx == 3u) {
+      let d = length(uv - vec2<f32>(0.5, 0.5));
+      let rings = 0.85 + 0.18 * sin(d * 34.0);
+      albedo = vec3<f32>(0.56, 0.42, 0.24) * faceShade(in.normalIdx) * rings;
+    } else {
+      let bark = 0.82 + 0.24 * hash2(vec2<f32>(cell16.x, floor(in.worldPos.y) + floor(cell16.y * 0.25)));
+      albedo = albedo * bark;
+    }
+  } else if (in.texId == 7u || in.texId == 15u) {
+    // Leaves & BerryBush: dappled sunlit clusters + crimson berries on bushes
+    let dapple = 0.80 + 0.34 * n8;
+    albedo = albedo * dapple;
+    if (in.texId == 15u && n16 > 0.90) {
+      albedo = vec3<f32>(0.68, 0.12, 0.16);
+    }
+  } else if (in.texId == 12u) {
+    // Flint deposit: dark glossy chert nodules in pale chalk
+    if (n8 > 0.55) {
+      albedo = vec3<f32>(0.15, 0.16, 0.19) * faceShade(in.normalIdx);
+    } else {
+      albedo = vec3<f32>(0.52, 0.50, 0.47) * faceShade(in.normalIdx);
+    }
+  } else if (in.texId == 5u) {
+    // Animated water ripples, crest shimmer, and grazing sky reflection
+    let w1 = sin(in.worldPos.x * 2.3 + t * 2.2 + in.worldPos.z * 0.9);
+    let w2 = cos(in.worldPos.z * 2.7 - t * 1.8 + in.worldPos.x * 0.7);
+    let ripple = (w1 + w2) * 0.5;
+    let viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    let fresnel = pow(1.0 - max(0.0, abs(viewDir.y)), 2.5);
+    let deepWater = vec3<f32>(0.11, 0.28, 0.40);
+    let shallowHighlight = vec3<f32>(0.26, 0.52, 0.64);
+    albedo = mix(deepWater, shallowHighlight, clamp(ripple * 0.4 + 0.45, 0.0, 1.0));
+    albedo = mix(albedo, frame.fogColor.rgb * 0.95, fresnel * 0.42);
+    if (ripple > 0.74) {
+      albedo = mix(albedo, vec3<f32>(0.78, 0.89, 0.94), 0.35);
+    }
+    grain = 1.0;
+  } else if (in.texId == 16u) {
+    // Snow: subtle crisp sparkle
+    let glint = select(1.0, 1.12, n16 > 0.94);
+    albedo = albedo * glint;
+    grain = 0.96 + n8 * 0.05;
+  } else if (in.texId == 25u) {
+    // Woven grass/hide bedding stripes
+    let weave = select(0.92, 1.08, ((u32(cell16.x) + u32(cell16.y)) & 1u) == 0u);
+    albedo = albedo * weave;
+  }
+
+  // Warm flickering firelight vs. cool day/night skylight
+  let flicker = 0.91 + 0.06 * sin(t * 11.5 + in.worldPos.x * 1.4 + in.worldPos.z * 1.9)
+                     + 0.03 * cos(t * 19.3 - in.worldPos.y * 2.1);
   let skyContrib = frame.skyLightColor.rgb * (frame.skyLightColor.w * in.lightFactor.x);
-  let fireContrib = vec3<f32>(1.15, 0.58, 0.22) * (in.lightFactor.y * flicker);
-  let ambient = vec3<f32>(0.055, 0.055, 0.07);
+  let fireContrib = vec3<f32>(1.28, 0.60, 0.20) * (in.lightFactor.y * flicker);
+  let ambient = vec3<f32>(0.055, 0.058, 0.075);
 
-  var lit = in.color * grain * (ambient + skyContrib + fireContrib);
-  if (in.texId == 10u || in.texId == 11u) {
-    // Emissive hearth embers & torch flame
-    lit = mix(lit, vec3<f32>(1.0, 0.56, 0.16) * flicker, 0.72);
+  var lit = albedo * grain * (ambient + skyContrib + fireContrib);
+  if (in.texId == 11u) {
+    lit = mix(lit, vec3<f32>(1.0, 0.62, 0.18) * flicker, 0.78);
   }
 
   let dist = length(in.worldPos - frame.cameraPos.xyz);
-  let fogT = clamp((dist - 32.0) / max(24.0, frame.fogColor.w - 32.0), 0.0, 1.0);
+  let fogT = clamp((dist - 28.0) / max(24.0, frame.fogColor.w - 28.0), 0.0, 1.0);
   let finalRgb = mix(lit, frame.fogColor.rgb, fogT * fogT);
   return vec4<f32>(finalRgb, 1.0);
 }
@@ -177,10 +264,12 @@ fn vsMain(
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
+  let nrm = normalize(in.normal);
   let sunDir = normalize(vec3<f32>(0.45, 0.82, 0.35));
-  let ndl = max(0.32, dot(normalize(in.normal), sunDir) * 0.65 + 0.45);
-  let lit = in.color * ndl * u.lightTint.rgb;
-  let outRgb = mix(lit, in.color * 1.25, clamp(in.emissive, 0.0, 1.0));
+  let ndl = max(0.0, dot(nrm, sunDir));
+  let hemi = mix(vec3<f32>(0.28, 0.25, 0.24), vec3<f32>(0.65, 0.68, 0.72), nrm.y * 0.5 + 0.5);
+  let lit = in.color * (hemi + vec3<f32>(0.68, 0.62, 0.54) * ndl) * u.lightTint.rgb;
+  let outRgb = mix(lit, in.color * 1.35, clamp(in.emissive, 0.0, 1.0));
   return vec4<f32>(outRgb, 1.0);
 }
 `;

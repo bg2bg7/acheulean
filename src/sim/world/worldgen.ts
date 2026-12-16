@@ -126,26 +126,68 @@ function ridged2D(x: number, z: number, seed: number, octaves = 3): number {
   return sum / norm;
 }
 
-/** Smoothly terraces elevation into stepped limestone benches while preserving organic slopes. */
-function applyTerracing(h: number, stepSize: number, strength: number): number {
+/** Smoothstep helper in [0, 1]. */
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Sharp stepped limestone terracing (flat benches separated by sheer vertical cliff risers). */
+function applySharpTerracing(h: number, stepSize: number, strength: number): number {
   const scaled = h / stepSize;
   const base = Math.floor(scaled);
   const frac = scaled - base;
-  // Steep riser near 0.75..1.0, gentle bench across 0..0.75
-  const smooth = frac < 0.72
-    ? (frac / 0.72) * 0.25
-    : 0.25 + ((frac - 0.72) / 0.28) * 0.75;
-  const terraced = (base + smooth) * stepSize;
+  // Flat walkable bench over 0..0.78, sheer cliff riser over 0.78..1.0
+  const stepped = frac < 0.78
+    ? (frac / 0.78) * 0.14
+    : 0.14 + smoothstep(0.78, 1.0, frac) * 0.86;
+  const terraced = (base + stepped) * stepSize;
   return h * (1 - strength) + terraced * strength;
 }
 
+interface ValleyBasin {
+  readonly x: number;
+  readonly z: number;
+  readonly floorY: number;
+  readonly radiusScale: number;
+}
+
+interface MountainPass {
+  readonly ax: number;
+  readonly az: number;
+  readonly bx: number;
+  readonly bz: number;
+  readonly halfWidth: number;
+  readonly startY: number;
+  readonly endY: number;
+}
+
+/** Distance from point (px, pz) to line segment AB, plus projection t in [0, 1]. */
+function distToSegment(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): { dist: number; t: number } {
+  const abx = bx - ax;
+  const abz = bz - az;
+  const lenSq = abx * abx + abz * abz || 1;
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / lenSq));
+  const cx = ax + abx * t;
+  const cz = az + abz * t;
+  return { dist: Math.hypot(px - cx, pz - cz), t };
+}
+
 /**
- * Generates a bounded 512 x 512 x 128 Stone Age valley with dramatic vertical relief:
- * - Domain-warped ridged ridges, jutting valley spurs (breaking sightlines), and terraced limestone benches
- * - Winding river gorge down the valley floor with sandy/clay banks
- * - North & south valley entry corridors (used by rival warbands & exogamy scouts)
- * - Prominent west-hillside limestone bluff with a wide-mouthed starting cave overlooking the valley
- * - Secondary 3D rock shelters/overhangs, scree boulders, flint seams, berry patches, and varied conifers/broadleafs
+ * Generates a bounded 512 x 512 x 128 Paleolithic karst landscape of actually closed valleys:
+ * - Multiple enclosed cellular basins at varied elevations (y 24..54), ringed by sheer limestone cliffs
+ * - Navigable sloped passes, defiles, and stepped benches connecting basins through the cliffs
+ * - Winding river gorge well east of the starting cave (never flooding the cave mouth)
+ * - Prominent west-cliff starting hillside cave opening onto a dry, cliff-ringed Home Basin
+ * - Extensive 3D cliff-base overhangs, undercuts, and rock shelters across the valley walls
+ * - Varied mountain conifers, valley broadleafs, boulders, flint seams, and berry patches
  */
 export function generateValleyWorld(seed: number, useSharedArrayBuffer = false): GeneratedWorld {
   const prng = new SeededPRNG(seed);
@@ -158,13 +200,64 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
   const surfaceHeights = new Uint8Array(WORLD_X * WORLD_Z);
   let maxH = waterLevel;
 
-  // Starting hillside bluff center (west of the river, overlooking the valley to the east)
-  const bluffCenterX = 196;
-  const bluffCenterZ = 256;
+  // Deterministic jitter per seed while keeping the Home Basin & river corridor coherent
+  const j = (range: number): number => (prng.nextFloat() * 2 - 1) * range;
 
-  // 1. Compute varied, variable-height 2D heightmap with spurs, ridges, terraces, and river gorge
+  // Enclosed sub-valleys at varied elevations separated by sheer cliff walls
+  const basins: ValleyBasin[] = [
+    // 0: Home Basin (dry mid-elevation amphitheater right outside the starting cave)
+    { x: 244, z: 256, floorY: 31, radiusScale: 1.05 },
+    // 1: Central River Gorge Basin (lower elevation east of Home Basin)
+    { x: 324, z: 256 + j(18), floorY: 25, radiusScale: 1.1 },
+    // 2: North-West Highland Bowl (elevated closed valley)
+    { x: 165 + j(16), z: 145 + j(16), floorY: 44, radiusScale: 1.0 },
+    // 3: North-East Canyon Valley
+    { x: 345 + j(16), z: 130 + j(16), floorY: 33, radiusScale: 1.0 },
+    // 4: South-West Terraced Hollow (highland basin)
+    { x: 165 + j(16), z: 372 + j(16), floorY: 41, radiusScale: 1.0 },
+    // 5: South-East Meadow Basin
+    { x: 350 + j(16), z: 382 + j(16), floorY: 29, radiusScale: 1.0 },
+    // 6: North Entry Valley (corridor for rival warbands & scouts)
+    { x: 256, z: 58, floorY: 28, radiusScale: 0.95 },
+    // 7: South Entry Valley
+    { x: 256, z: 454, floorY: 28, radiusScale: 0.95 },
+  ];
+
+  // Navigable sloped passes & defiles cutting cleanly through the cliff walls between closed valleys
+  const passes: MountainPass[] = [
+    // Home Basin -> Central River Gorge (sloped east pass)
+    { ax: 256, az: 256, bx: 316, bz: 256, halfWidth: 16, startY: 31, endY: 25 },
+    // Home Basin -> North-West Highland Bowl (sloped climb up north-west cleft)
+    { ax: 232, az: 230, bx: basins[2]!.x, bz: basins[2]!.z, halfWidth: 13, startY: 31, endY: 44 },
+    // Home Basin -> South-West Hollow (sloped climb south-west)
+    { ax: 232, az: 282, bx: basins[4]!.x, bz: basins[4]!.z, halfWidth: 13, startY: 31, endY: 41 },
+    // Central River Gorge -> North-East Valley
+    { ax: 326, az: 230, bx: basins[3]!.x, bz: basins[3]!.z, halfWidth: 15, startY: 25, endY: 33 },
+    // Central River Gorge -> South-East Valley
+    { ax: 326, az: 282, bx: basins[5]!.x, bz: basins[5]!.z, halfWidth: 15, startY: 25, endY: 29 },
+    // North-West Bowl -> North Entry Valley
+    { ax: basins[2]!.x, az: basins[2]!.z, bx: 256, bz: 70, halfWidth: 14, startY: 44, endY: 28 },
+    // North-East Valley -> North Entry Valley
+    { ax: basins[3]!.x, az: basins[3]!.z, bx: 256, bz: 70, halfWidth: 14, startY: 33, endY: 28 },
+    // South-West Hollow -> South Entry Valley
+    { ax: basins[4]!.x, az: basins[4]!.z, bx: 256, bz: 442, halfWidth: 14, startY: 41, endY: 28 },
+    // South-East Valley -> South Entry Valley
+    { ax: basins[5]!.x, az: basins[5]!.z, bx: 256, bz: 442, halfWidth: 14, startY: 29, endY: 28 },
+    // North & South border defiles
+    { ax: 256, az: 0, bx: 256, bz: 64, halfWidth: 18, startY: 28, endY: 28 },
+    { ax: 256, az: 448, bx: 256, bz: 511, halfWidth: 18, startY: 28, endY: 28 },
+  ];
+
+  // Starting cave carved into the western limestone cliff wall of the Home Basin
+  const caveBackX = 198;
+  const caveMouthX = 213;
+  const caveCenterZ = 256;
+  const caveFloorY = 33;
+
+  // 1. Compute cliff-ringed closed-valley heightmap
   for (let z = 0; z < WORLD_Z; z++) {
-    const riverCenterX = 258 + Math.sin(z * 0.018) * 46 + Math.cos(z * 0.044) * 16;
+    // River winds down the eastern gorge (~x=312 at z=256, ~99 voxels east of the starting cave)
+    const riverCenterX = 312 + Math.sin((z - 256) * 0.017) * 28 + Math.cos((z - 256) * 0.041) * 12;
     const dzNorm = Math.abs(z - 256) / 256;
     const rowOffset = z << 9;
 
@@ -172,52 +265,94 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
       const dxFromCenter = x - 256;
       const dxNorm = Math.abs(dxFromCenter) / 256;
 
-      // Subtle domain warp so ridges and terraces curve organically instead of grid-aligning
-      const warpX = (fbm2D(x * 0.009, z * 0.009, seed + 17, 2) - 0.5) * 34;
-      const warpZ = (fbm2D(x * 0.009, z * 0.009, seed + 53, 2) - 0.5) * 34;
+      // Domain warp so cliff walls bend organically instead of straight Voronoi edges
+      const warpX = (fbm2D(x * 0.011, z * 0.011, seed + 19, 2) - 0.5) * 32;
+      const warpZ = (fbm2D(x * 0.011, z * 0.011, seed + 59, 2) - 0.5) * 32;
       const wx = x + warpX;
       const wz = z + warpZ;
 
-      // Enclosing east/west mountain walls (steeper, higher relief up to y ~108)
-      const wallProfile = Math.pow(dxNorm, 1.85) * 64;
-      const inCorridor = Math.abs(dxFromCenter) < 38;
-      const corridorBlend = inCorridor ? 0 : Math.min(1, (Math.abs(dxFromCenter) - 38) / 26);
-      const endWall = corridorBlend * Math.pow(Math.max(0, dzNorm - 0.68) / 0.32, 1.8) * 52;
-
-      // Mid-scale ridged spurs & crags that jut into the valley to break sightlines
-      const spurs = Math.max(0, ridged2D(wx * 0.0075, wz * 0.0075, seed + 101, 3) - 0.28) * 38;
-      const rolling = (fbm2D(wx * 0.014, wz * 0.014, seed + 307, 4) - 0.35) * 26;
-      const micro = (valueNoise2D(x * 0.055, z * 0.055, seed + 709) - 0.5) * 4.5;
-
-      // Deep winding river gorge
-      const riverDist = Math.abs(x - riverCenterX);
-      const riverFactor = riverDist < 22 ? Math.max(0, 1 - riverDist / 22) : 0;
-      const riverCarve = riverFactor * riverFactor * 16;
-
-      // Suppress spurs directly inside the river channel and north/south travel corridors
-      const spurMask = Math.min(1, riverDist / 26) * (inCorridor && dzNorm > 0.6 ? 0.25 : 1);
-
-      // Guaranteed prominent limestone hillside bluff on the west flank for the starting cave
-      const bdx = (x - bluffCenterX) / 21;
-      const bdz = (z - bluffCenterZ) / 30;
-      const bluffDistSq = bdx * bdx + bdz * bdz;
-      const caveBluff = bluffDistSq < 4.5 ? Math.exp(-bluffDistSq * 0.85) * 26 : 0;
-
-      let rawH = 25 + wallProfile + endWall + (spurs + rolling) * spurMask + micro + caveBluff - riverCarve;
-
-      // Apply stepped limestone terracing on mid-elevation slopes (y 28..76) for natural benches & bluffs
-      if (rawH > 27 && rawH < 78) {
-        const terraceWeight = Math.min(1, (rawH - 27) / 10) * Math.min(1, (78 - rawH) / 12) * 0.62;
-        rawH = applyTerracing(rawH, 7.5, terraceWeight);
+      // Find nearest & second-nearest closed basin
+      let d1 = 1e9;
+      let d2 = 1e9;
+      let b1 = basins[0]!;
+      for (let i = 0; i < basins.length; i++) {
+        const b = basins[i]!;
+        const d = Math.hypot(wx - b.x, wz - b.z) / b.radiusScale;
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+          b1 = b;
+        } else if (d < d2) {
+          d2 = d;
+        }
       }
 
-      const h = Math.max(4, Math.min(WORLD_Y - 10, Math.round(rawH)));
+      // Sheer cliff ridge along the border between basins (sharp cliff rise when edgeDist < 26)
+      const edgeDist = d2 - d1;
+      const wallFactor = 1 - smoothstep(6, 30, edgeDist);
+      const ridgeNoise = ridged2D(wx * 0.012, wz * 0.012, seed + 131, 3);
+      const dividerCliff = wallFactor * (22 + ridgeNoise * 26);
+
+      // Outer enclosing mountain walls around the 512x512 world perimeter (except N/S defiles)
+      const inEntryCorridor = Math.abs(dxFromCenter) < 28;
+      const edgeNorm = Math.max(dxNorm, inEntryCorridor ? 0 : dzNorm);
+      const outerWall = smoothstep(0.66, 0.96, edgeNorm) * (54 + ridgeNoise * 24);
+
+      // Subtle stepped benches & outcrops inside basins (not smooth Minecraft rolling hills)
+      const benchNoise = fbm2D(wx * 0.018, wz * 0.018, seed + 313, 3);
+      const interiorRelief = (benchNoise - 0.42) * 14 + (valueNoise2D(x * 0.06, z * 0.06, seed + 701) - 0.5) * 2.4;
+
+      let rawH = b1.floorY + interiorRelief + dividerCliff + outerWall;
+
+      // Carve navigable sloped passes cleanly through divider cliffs
+      for (let p = 0; p < passes.length; p++) {
+        const pass = passes[p]!;
+        const seg = distToSegment(x, z, pass.ax, pass.az, pass.bx, pass.bz);
+        if (seg.dist < pass.halfWidth * 1.45) {
+          const blend = 1 - smoothstep(pass.halfWidth * 0.55, pass.halfWidth * 1.45, seg.dist);
+          const passY = pass.startY + (pass.endY - pass.startY) * seg.t + (benchNoise - 0.5) * 2.5;
+          rawH = rawH * (1 - blend) + Math.min(rawH, passY) * blend;
+        }
+      }
+
+      // Keep the Home Basin meadow directly in front of the starting cave dry, open, and scenic
+      const homeClearingDist = Math.hypot((x - 234) / 24, (z - caveCenterZ) / 24);
+      if (homeClearingDist < 1.35) {
+        const clearBlend = 1 - smoothstep(0.55, 1.35, homeClearingDist);
+        const homeTarget = 31.2 + (benchNoise - 0.5) * 2.2;
+        rawH = rawH * (1 - clearBlend) + homeTarget * clearBlend;
+      }
+
+      // Prominent sheer limestone cliff bluff immediately behind the starting cave (west of x = 212)
+      const bdx = (x - (caveBackX - 2)) / 18;
+      const bdz = (z - caveCenterZ) / 28;
+      const bluffDistSq = bdx * bdx + bdz * bdz;
+      if (bluffDistSq < 3.6) {
+        const bluffRise = Math.exp(-bluffDistSq * 0.95) * 30;
+        rawH = Math.max(rawH, 32 + bluffRise);
+      }
+
+      // Deep winding river gorge in the eastern basin (strictly east of x = 272)
+      const riverDist = Math.abs(x - riverCenterX);
+      if (riverDist < 19) {
+        const rf = 1 - smoothstep(4, 19, riverDist);
+        const riverFloor = waterLevel - 5;
+        rawH = rawH * (1 - rf) + riverFloor * rf;
+      }
+
+      // Sharp stepped limestone terracing for dramatic vertical cliff faces & walkable benches
+      if (rawH > waterLevel + 3 && rawH < 88) {
+        const tWeight = smoothstep(waterLevel + 3, waterLevel + 10, rawH) * (1 - smoothstep(78, 88, rawH)) * 0.78;
+        rawH = applySharpTerracing(rawH, 8.0, tWeight);
+      }
+
+      const h = Math.max(4, Math.min(WORLD_Y - 8, Math.round(rawH)));
       surfaceHeights[rowOffset | x] = h;
       if (h > maxH) maxH = h;
     }
   }
 
-  // 2. Compute local slope map so steep cliff faces expose bare limestone instead of grass
+  // 2. Compute local slope map so sheer cliffs expose bare stratified limestone
   const slopes = new Uint8Array(WORLD_X * WORLD_Z);
   for (let z = 1; z < WORLD_Z - 1; z++) {
     const row = z << 9;
@@ -245,14 +380,14 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
           if (y === h) {
             if (h <= waterLevel + 1) {
               voxels[rowBase | x] = BlockId.Sand;
-            } else if (h >= 74) {
+            } else if (h >= 76) {
               voxels[rowBase | x] = slopes[idx2d]! >= 3 ? BlockId.Stone : BlockId.Snow;
-            } else if (steep || h >= 64) {
+            } else if (steep || h >= 66) {
               voxels[rowBase | x] = BlockId.Stone;
             } else {
               voxels[rowBase | x] = BlockId.Grass;
             }
-          } else if (y >= h - 2 && !steep && h < 64) {
+          } else if (y >= h - 2 && !steep && h < 66) {
             voxels[rowBase | x] = h <= waterLevel + 1 ? BlockId.Clay : BlockId.Dirt;
           } else {
             voxels[rowBase | x] = BlockId.Stone;
@@ -264,23 +399,17 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
     }
   }
 
-  // 4. Carve the starting band's hillside cave / rock shelter into the west bluff (facing East toward the river)
-  const caveMouthX = 214;
-  const caveBackX = 200;
-  const caveCenterZ = bluffCenterZ;
-  const mouthSurfaceY = surfaceHeights[(caveCenterZ << 9) | (caveMouthX + 4)]!;
-  const caveFloorY = Math.max(waterLevel + 8, Math.min(46, mouthSurfaceY + 1));
-
-  // Ensure solid stone ceiling & hillside cap directly above the cave so it is always fully roofed
-  for (let z = caveCenterZ - 11; z <= caveCenterZ + 11; z++) {
-    for (let x = caveBackX - 4; x <= caveMouthX + 1; x++) {
-      const dz = (z - caveCenterZ) / 11;
-      const dx = (x - caveMouthX) / 16;
-      const roofTop = caveFloorY + 6 + Math.round((1 - Math.min(1, dz * dz * 0.7)) * Math.max(0, -dx) * 6);
+  // 4. Carve the starting band's hillside cave into the west cliff of the Home Basin (facing East)
+  // Ensure thick solid limestone cliff cap overhead so the cave is deeply roofed & overhanging
+  for (let z = caveCenterZ - 12; z <= caveCenterZ + 12; z++) {
+    for (let x = caveBackX - 5; x <= caveMouthX + 1; x++) {
+      const dz = (z - caveCenterZ) / 12;
+      const dx = (x - caveMouthX) / 17;
+      const roofTop = caveFloorY + 7 + Math.round((1 - Math.min(1, dz * dz * 0.65)) * Math.max(0, -dx) * 8);
       const curH = surfaceHeights[(z << 9) | x]!;
       const targetTop = Math.max(curH, roofTop);
       for (let y = caveFloorY - 2; y <= Math.min(WORLD_Y - 4, targetTop); y++) {
-        setBlockId(buffers, x, y, z, y === targetTop && targetTop < 64 ? BlockId.Grass : BlockId.Stone);
+        setBlockId(buffers, x, y, z, y === targetTop && targetTop < 64 && x < caveMouthX - 1 ? BlockId.Grass : BlockId.Stone);
       }
       if (targetTop > curH) {
         surfaceHeights[(z << 9) | x] = Math.min(WORLD_Y - 4, targetTop);
@@ -290,14 +419,13 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
 
   // Carve wide arched cave interior (x: caveBackX..caveMouthX, z: caveCenterZ-7..caveCenterZ+7)
   for (let x = caveBackX; x <= caveMouthX + 2; x++) {
-    const depthFrac = Math.max(0, Math.min(1, (caveMouthX - x) / (caveMouthX - caveBackX))); // 0 at mouth, 1 at back
-    const halfW = 7.2 - depthFrac * 2.2;
+    const depthFrac = Math.max(0, Math.min(1, (caveMouthX - x) / (caveMouthX - caveBackX)));
+    const halfW = 7.4 - depthFrac * 2.2;
     const archH = 5.4 - depthFrac * 1.4;
     for (let z = caveCenterZ - 8; z <= caveCenterZ + 8; z++) {
       const nz = (z - caveCenterZ) / halfW;
       if (Math.abs(nz) >= 1.0) continue;
       const localCeiling = Math.floor(caveFloorY + archH * Math.sqrt(1 - nz * nz));
-      // Solid level cave floor (stone/dirt)
       setBlockId(buffers, x, caveFloorY - 1, z, depthFrac > 0.35 ? BlockId.Stone : BlockId.Dirt);
       setBlockId(buffers, x, caveFloorY - 2, z, BlockId.Stone);
       for (let y = caveFloorY; y <= localCeiling; y++) {
@@ -306,63 +434,84 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
     }
   }
 
-  // Sculpt a gentle walkable apron outside the cave mouth sloping smoothly down to the valley terrace
-  for (let x = caveMouthX + 1; x <= caveMouthX + 11; x++) {
-    const t = (x - caveMouthX) / 11; // 0..1 moving east away from cave mouth
-    const halfW = 7 - t * 2;
-    for (let z = caveCenterZ - 7; z <= caveCenterZ + 7; z++) {
+  // Sculpt a wide, dry, gently sloped apron outside the cave mouth into the Home Basin meadow
+  for (let x = caveMouthX + 1; x <= caveMouthX + 14; x++) {
+    const t = (x - caveMouthX) / 14;
+    const halfW = 8 - t * 1.5;
+    for (let z = caveCenterZ - 8; z <= caveCenterZ + 8; z++) {
       if (Math.abs(z - caveCenterZ) > halfW) continue;
-      const naturalH = surfaceHeights[(z << 9) | x]!;
+      const naturalH = Math.max(waterLevel + 6, surfaceHeights[(z << 9) | x]!);
       const rampH = Math.round((caveFloorY - 1) * (1 - t) + naturalH * t);
       for (let y = Math.min(naturalH, rampH) - 2; y <= rampH; y++) {
-        setBlockId(buffers, x, y, z, y === rampH ? (t < 0.35 ? BlockId.Dirt : BlockId.Grass) : BlockId.Stone);
+        setBlockId(buffers, x, y, z, y === rampH ? (t < 0.3 ? BlockId.Dirt : BlockId.Grass) : BlockId.Stone);
       }
-      for (let y = rampH + 1; y <= Math.max(naturalH, caveFloorY + 6); y++) {
+      for (let y = rampH + 1; y <= Math.max(naturalH, caveFloorY + 7); y++) {
         setBlockId(buffers, x, y, z, BlockId.Air);
       }
       surfaceHeights[(z << 9) | x] = rampH;
     }
   }
 
-  // 5. Carve secondary 3D rock shelters / shallow overhangs along steep hillsides across the valley
-  for (let i = 0; i < 10; i++) {
-    const sx = prng.nextInt(56, WORLD_X - 57);
-    const sz = prng.nextInt(56, WORLD_Z - 57);
-    if (Math.hypot(sx - caveMouthX, sz - caveCenterZ) < 36) continue;
-    const sh = surfaceHeights[(sz << 9) | sx]!;
-    if (sh < waterLevel + 6 || sh > 64 || slopes[(sz << 9) | sx]! < 2) continue;
+  // 5. Carve extensive 3D cliff-base overhangs, undercuts, and karst rock shelters along steep cliffs
+  let overhangsCarved = 0;
+  for (let attempt = 0; attempt < 260 && overhangsCarved < 42; attempt++) {
+    const sx = prng.nextInt(44, WORLD_X - 45);
+    const sz = prng.nextInt(44, WORLD_Z - 45);
+    // Don't carve into the starting cave bluff
+    if (Math.hypot(sx - caveMouthX, sz - caveCenterZ) < 28) continue;
 
-    // Carve an irregular 3D overhang pocket into the uphill side
-    const rx = prng.nextInt(4, 6);
-    const rz = prng.nextInt(4, 6);
-    const ry = 3;
-    const floorY = sh - 2;
-    for (let dy = 0; dy <= ry; dy++) {
+    const idx2d = (sz << 9) | sx;
+    const sh = surfaceHeights[idx2d]!;
+    const slope = slopes[idx2d]!;
+    if (sh < waterLevel + 5 || sh > 70 || slope < 3) continue;
+
+    // Find the uphill cliff direction so we undercut INTO the cliff face while leaving a stone roof above
+    const hE = surfaceHeights[(sz << 9) | (sx + 2)]!;
+    const hW = surfaceHeights[(sz << 9) | (sx - 2)]!;
+    const hS = surfaceHeights[((sz + 2) << 9) | sx]!;
+    const hN = surfaceHeights[((sz - 2) << 9) | sx]!;
+    const gx = hE - hW;
+    const gz = hS - hN;
+    const gLen = Math.hypot(gx, gz);
+    if (gLen < 3) continue;
+
+    // Center the undercut pocket slightly into the cliff wall, keeping >= 3 voxels of stone roof overhead
+    const ux = Math.round(sx + (gx / gLen) * 2.5);
+    const uz = Math.round(sz + (gz / gLen) * 2.5);
+    const roofH = surfaceHeights[(uz << 9) | ux]!;
+    const floorY = Math.max(waterLevel + 2, sh - 2);
+    const pocketH = prng.nextInt(3, 4);
+    if (roofH < floorY + pocketH + 3) continue;
+
+    const rx = prng.nextInt(4, 7);
+    const rz = prng.nextInt(4, 7);
+    for (let dy = 0; dy <= pocketH; dy++) {
       for (let dz = -rz; dz <= rz; dz++) {
         for (let dx = -rx; dx <= rx; dx++) {
-          const e = (dx * dx) / (rx * rx) + (dz * dz) / (rz * rz) + (dy * dy) / ((ry + 0.5) * (ry + 0.5));
+          const e = (dx * dx) / (rx * rx) + (dz * dz) / (rz * rz) + (dy * dy) / ((pocketH + 0.6) * (pocketH + 0.6));
           if (e <= 1.0) {
-            setBlockId(buffers, sx + dx, floorY + dy, sz + dz, BlockId.Air);
+            setBlockId(buffers, ux + dx, floorY + dy, uz + dz, BlockId.Air);
           }
         }
       }
     }
+    overhangsCarved++;
   }
 
-  // 6. Scatter varied trees (tall mountain conifers + broadleaf valley trees), boulders, flint seams, and berry bushes
-  for (let i = 0; i < 620; i++) {
+  // 6. Scatter varied trees (tall conifers on upper benches + broadleafs in valleys), boulders, flint seams, berry bushes
+  for (let i = 0; i < 650; i++) {
     const tx = prng.nextInt(28, WORLD_X - 29);
     const tz = prng.nextInt(28, WORLD_Z - 29);
     const h = surfaceHeights[(tz << 9) | tx]!;
     const slope = slopes[(tz << 9) | tx]!;
-    if (h <= waterLevel + 1 || h >= 70) continue;
-    // Keep starting cave bluff, mouth, and apron clear
-    if (tx >= caveBackX - 6 && tx <= caveMouthX + 14 && Math.abs(tz - caveCenterZ) < 14) continue;
+    if (h <= waterLevel + 1 || h >= 72) continue;
+    // Keep starting cave bluff, mouth, and Home Basin immediate foreground open
+    if (tx >= caveBackX - 6 && tx <= caveMouthX + 18 && Math.abs(tz - caveCenterZ) < 14) continue;
 
     const roll = prng.nextFloat();
-    if (roll < 0.56 && slope <= 2) {
-      if (h >= 40) {
-        // Tall mountain conifer (6-9 voxel trunk, tiered conical canopy)
+    if (roll < 0.54 && slope <= 1) {
+      if (h >= 38) {
+        // Tall highland conifer
         const trunkH = prng.nextInt(6, 9);
         for (let dy = 1; dy <= trunkH; dy++) {
           setBlockId(buffers, tx, h + dy, tz, BlockId.Log);
@@ -378,7 +527,7 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
           }
         }
       } else {
-        // Broadleaf valley tree (4-7 voxel trunk, wider rounded crown)
+        // Broadleaf basin tree
         const trunkH = prng.nextInt(4, 7);
         for (let dy = 1; dy <= trunkH; dy++) {
           setBlockId(buffers, tx, h + dy, tz, BlockId.Log);
@@ -395,12 +544,12 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
           }
         }
       }
-    } else if (roll < 0.72 && slope <= 2) {
+    } else if (roll < 0.70 && slope <= 2) {
       setBlockId(buffers, tx, h + 1, tz, BlockId.BerryBush);
     } else if (roll < 0.86) {
       setBlockId(buffers, tx, h, tz, BlockId.FlintDeposit);
     } else if (slope <= 2) {
-      // Natural stone boulder outcrop
+      // Talus boulder outcrop
       const br = prng.nextInt(1, 2);
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
@@ -414,8 +563,8 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
     }
   }
 
-  // 7. Furnish the starting hillside cave camp: hearth near the mouth, cache pit, and dry bedding inside
-  const campX = caveMouthX - 3; // Sheltered just inside the cave overhang
+  // 7. Furnish the starting hillside cave camp: 1-voxel campfire near the mouth, cache pit, and dry bedding
+  const campX = caveMouthX - 3;
   const campZ = caveCenterZ;
   const campY = caveFloorY;
 
@@ -425,7 +574,6 @@ export function generateValleyWorld(seed: number, useSharedArrayBuffer = false):
   setBlockId(buffers, campX - 2, campY - 1, campZ - 3, BlockId.CachePit);
   registerStorageNode(overlays, campX - 2, campY - 1, campZ - 3, StorageKind.CachePit, 0);
 
-  // Lay paleolithic bedding deeper inside the dry cave
   setBlockId(buffers, campX - 6, campY, campZ - 2, BlockId.Bedding);
   setBlockId(buffers, campX - 6, campY, campZ, BlockId.Bedding);
   setBlockId(buffers, campX - 6, campY, campZ + 2, BlockId.Bedding);

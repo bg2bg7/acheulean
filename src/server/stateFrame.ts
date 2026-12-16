@@ -1,6 +1,8 @@
 import { extractRenderSnapshot } from "../render/snapshot.ts";
+import { BlockId } from "../sim/blocks.ts";
 import { getItemDef } from "../sim/items/types.ts";
 import type { Simulation } from "../sim/simulation.ts";
+import { getBlockId } from "../sim/world/buffers.ts";
 import { CHUNKS_X, CHUNKS_Y, CHUNKS_Z, chunkIndex } from "../sim/world/chunks.ts";
 import type { ServerStateFrame, ViewerSlotSummary } from "./protocol.ts";
 
@@ -56,6 +58,23 @@ export function buildStateFrame(
   const viewerHp = viewer ? (sim.pool.health[viewer.id] ?? 0) : 0;
   const viewerHealthFrac = viewer && viewer.alive ? Math.max(0, Math.min(1, viewerHp / viewerMaxHp)) : 0;
   const viewerBleeding = viewer && viewer.alive ? (sim.pool.bleedRate[viewer.id] ?? 0) : 0;
+  const viewerBreathFrac = viewer && viewer.alive ? Math.max(0, Math.min(1, (sim.pool.breath[viewer.id] ?? 100) / 100)) : 1;
+  const viewerEyeHeight = viewer ? Math.max(0.7, (sim.pool.height[viewer.id] ?? 1.8) - 0.18) : 1.62;
+  const viewerUnderwater = viewer && viewer.alive
+    ? getBlockId(
+        sim.buffers,
+        Math.floor(sim.pool.x[viewer.id]!),
+        Math.floor(sim.pool.y[viewer.id]! + viewerEyeHeight - 0.05),
+        Math.floor(sim.pool.z[viewer.id]!),
+      ) === BlockId.Water
+    : false;
+
+  const hearths = Array.from(sim.overlays.hearths.values()).map((h) => ({
+    x: h.x,
+    y: h.y,
+    z: h.z,
+    lit: h.lit,
+  }));
 
   return {
     type: "state",
@@ -71,9 +90,12 @@ export function buildStateFrame(
     viewerAlive: viewer ? viewer.alive : false,
     viewerHealthFrac,
     viewerBleeding,
+    viewerBreathFrac,
+    viewerUnderwater,
     lineageExtinct: sim.pool.lineageExtinct,
-    viewerEyeHeight: viewer ? Math.max(0.7, (sim.pool.height[viewer.id] ?? 1.8) - 0.18) : 1.62,
+    viewerEyeHeight,
     rigs: snap.rigs,
+    hearths,
     actorNames,
     bloodDecals: snap.bloodDecals,
     activeUtterances: snap.activeUtterances,
